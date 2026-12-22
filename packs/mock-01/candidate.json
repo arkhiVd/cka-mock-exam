@@ -1,0 +1,107 @@
+{
+  "name": "A",
+  "items": [
+    {
+      "id": "A01",
+      "title": "Contexts",
+      "body": "Complete this item using: `ssh cka9412`\n\nYou're asked to extract the following information from kubeconfig file `/course/1/kubeconfig` on `cka9412`:\n1. Write out all kubeconfig context names into `/course/1/contexts`, one per line\n2. Write out the name of the current context into `/course/1/current-context`\n3. Write out the client-certificate of user `account-0027` base64-decoded into `/course/1/cert`",
+      "target": "cka9412"
+    },
+    {
+      "id": "A02",
+      "title": "CRD, Helm, cert-manager",
+      "body": "Complete this item using: `ssh cka7968`\n\nInstall cert-manager using Helm in Namespace `cert-manager`. Next, configure and create a `ClusterIssuer` resource:\n1. Create Namespace `cert-manager`\n2. Install Helm chart `jetstack/cert-manager` (with `crds.enabled=true`) into the new Namespace. The Helm Release should be called `cert-manager`\n3. Modify the `ClusterIssuer` resource in `/course/2/cluster-issuer.yaml` to include `crlDistributionPoints:` `[\"http://example.com/crl\"]` under `spec.selfSigned`\n4. Create this `ClusterIssuer` resource from `/course/2/cluster-issuer.yaml`\n\nNote.  It is not required for cert-manager to issue real certificates. Installing the Helm Chart and the ClusterIssuer resource as requested is enough",
+      "target": "cka7968"
+    },
+    {
+      "id": "A03",
+      "title": "Scale down StatefulSet",
+      "body": "Complete this item using: `ssh cka3962`\n\nThere are two Pods named `o3db-*` in Namespace `project-h800`. The Project H800 management asked you to scale these down to one replica to save resources.",
+      "target": "cka3962"
+    },
+    {
+      "id": "A04",
+      "title": "Find Pods first to be terminated",
+      "body": "Complete this item using: `ssh cka2556`\n\nCheck all available Pods in the Namespace `project-c13` and find the names of those that would probably be terminated first if the nodes run out of resources (cpu or memory).\n\nWrite out the Pod names into `/course/4/pods-terminated-first.txt`.",
+      "target": "cka2556"
+    },
+    {
+      "id": "A05",
+      "title": "Kustomize configure HPA Autoscaler",
+      "body": "Complete this item using: `ssh cka5774`\n\nPreviously the application `api-gateway` used some external autoscaler which should now be replaced with a HorizontalPodAutoscaler (HPA). The application has been deployed to Namespaces `api-gateway-staging` and `api-gateway-prod` like this:\n\nkubectl kustomize /course/5/api-gateway/staging | kubectl apply -f -\nkubectl kustomize /course/5/api-gateway/prod | kubectl apply -f -\n\nUsing the Kustomize config at `/course/5/api-gateway` do the following:\n1. Remove the ConfigMap `horizontal-scaling-config` completely\n2. Add HPA named `api-gateway` for the Deployment `api-gateway` with min `2` and max `4` replicas. It should scale at `50%` average CPU utilisation\n3. In prod the HPA should have max `6` replicas\n4. Apply your changes for staging and prod so they're reflected in the cluster",
+      "target": "cka5774"
+    },
+    {
+      "id": "A06",
+      "title": "Storage, PV, PVC, Pod volume",
+      "body": "Complete this item using: `ssh cka7968`\n\nAdd a new new PersistentVolume named `safari-pv`. It needs to have a capacity of 2Gi, accessMode ReadWriteOnce, hostPath `/Volumes/Data` and no storageClassName defined.\n\nNext create a new PersistentVolumeClaim in Namespace `project-t230` named `safari-pvc`. It should request 2Gi storage, accessMode ReadWriteOnce and should not define a storageClassName. The PVC should be bound to the PV correctly.\n\nFinally create a new Deployment `safari` in Namespace `project-t230` which mounts that volume at `/tmp/safari-data`. The Pods of that Deployment should be of image `httpd:2-alpine`.",
+      "target": "cka7968"
+    },
+    {
+      "id": "A07",
+      "title": "Node and Pod Resource Usage",
+      "body": "Complete this item using: `ssh cka5774`\n\nThe metrics-server has been installed in the cluster. Write out two bash scripts which use `kubectl`:\n1. Script `/course/7/node.sh` should show resource usage of nodes\n2. Script `/course/7/pod.sh` should show resource usage of Pods and their containers",
+      "target": "cka5774"
+    },
+    {
+      "id": "A08",
+      "title": "Update Kubernetes Version and join cluster",
+      "body": "Complete this item using: `ssh cka3962`\n\nYour coworker notified you that node `cka3962-node1` is running an older Kubernetes version and is not even part of the cluster yet.\n1. Modify the node's Kubernetes to the exact version of the controlplane\n2. Add the node to the cluster using kubeadm\n\nNote.  You may connect to the worker node using `ssh cka3962-node1` from `cka3962`",
+      "target": "cka3962"
+    },
+    {
+      "id": "A09",
+      "title": "Contact K8s API from inside Pod",
+      "body": "Complete this item using: `ssh cka9412`\n\nThe lab contains ServiceAccount `secret-reader` in Namespace `project-swan`. Add a new Pod of image `nginx:1-alpine` named `api-contact` which uses this ServiceAccount.\n\nExec into the Pod and use `curl` to manually query all Secrets from the Kubernetes API.\n\nWrite out the result into file `/course/9/result.json`.",
+      "target": "cka9412"
+    },
+    {
+      "id": "A10",
+      "title": "RBAC ServiceAccount Role RoleBinding",
+      "body": "Complete this item using: `ssh cka3962`\n\nAdd a new new ServiceAccount `processor` in Namespace `project-hamster`. Add a new Role and RoleBinding, both named `processor` as well. These should allow the new SA to only create Secrets and ConfigMaps in that Namespace.",
+      "target": "cka3962"
+    },
+    {
+      "id": "A11",
+      "title": "DaemonSet on all Nodes",
+      "body": "Complete this item using: `ssh cka2556`\n\nUse Namespace `project-tiger` for the following. Add a new DaemonSet named `lab-sample` with image `httpd:2-alpine` and labels `id=lab-sample` and `uuid=00000000-0000-4000-8000-000000000001`. The Pods it creates should request 10 millicore cpu and 10 mebibyte memory. The Pods of that DaemonSet should run on all nodes, also controlplanes.",
+      "target": "cka2556"
+    },
+    {
+      "id": "A12",
+      "title": "Deployment on all Nodes",
+      "body": "Complete this item using: `ssh cka2556`\n\nPut in place the following in Namespace `project-tiger`:\n• Create a Deployment named `deploy-important` with `3` replicas\n• The Deployment and its Pods should have label `id=very-important`\n• First container named `container1` with image `nginx:1-alpine`\n• Second container named `container2` with image `registry.k8s.io/pause:3.10`\n• There should only ever be one Pod of that Deployment running on one worker node, use `topologyKey:` `kubernetes.io/hostname` for this\n\nNote.  Because there are two worker nodes and the Deployment has three replicas the result should be that the third Pod won't be scheduled. In a way this scenario simulates the behaviour of a DaemonSet, but using a Deployment with a fixed number of replicas",
+      "target": "cka2556"
+    },
+    {
+      "id": "A13",
+      "title": "Gateway API Ingress",
+      "body": "Complete this item using: `ssh cka7968`\n\nThe team from Project r500 wants to replace their Ingress (networking.k8s.io) with a Gateway API (gateway.networking.k8s.io) solution. The old Ingress is available at `/course/13/ingress.yaml`.\n\nCarry out the following in Namespace `project-r500` and for the already existing Gateway:\n1. Add a new new HTTPRoute named `traffic-director` which replicates the routes from the old Ingress\n2. Extend the new HTTPRoute with path `/auto` which forwards to mobile backend if the User-Agent is exactly `mobile` and to desktop backend otherwise\n\nThe existing Gateway is reachable at `http://lab.test:30080` which means your implementation should work for these commands:\n\ncurl lab.test:30080/desktop\ncurl lab.test:30080/mobile\ncurl lab.test:30080/auto -H \"User-Agent: mobile\"\ncurl lab.test:30080/auto",
+      "target": "cka7968"
+    },
+    {
+      "id": "A14",
+      "title": "Check how long certificates are valid",
+      "body": "Complete this item using: `ssh cka9412`\n\nCarry out some tasks on cluster certificates:\n1. Check how long the kube-apiserver server certificate is valid using openssl or cfssl. Write out the expiration date into `/course/14/expiration`. Execute the `kubeadm` command to list the expiration dates and confirm both methods show the same one\n2. Write out the `kubeadm` command that would renew the kube-apiserver certificate into `/course/14/kubeadm-renew-certs.sh`",
+      "target": "cka9412"
+    },
+    {
+      "id": "A15",
+      "title": "NetworkPolicy",
+      "body": "Complete this item using: `ssh cka7968`\n\nThere was a security incident where an intruder was able to access the whole cluster from a single hacked backend Pod.\n\nTo prevent this create a NetworkPolicy called `np-backend` in Namespace `project-snake`. It should allow the `backend-*` Pods only to:\n• Connect to `db1-*` Pods on port `1111`\n• Connect to `db2-*` Pods on port `2222`\n\nUse the `app` Pod labels in your policy.\n\nNote.  All Pods in the Namespace run plain Nginx images. This allows simple connectivity tests like: `k -n project-snake exec` `POD_NAME -- curl POD_IP:PORT`\n\nNote.  For example, connections from `backend-*` Pods to `vault-*` Pods on port `3333` should no longer work",
+      "target": "cka7968"
+    },
+    {
+      "id": "A16",
+      "title": "Update CoreDNS Configuration",
+      "body": "Complete this item using: `ssh cka5774`\n\nThe CoreDNS configuration in the cluster needs to be updated:\n1. Make a backup of the existing configuration YAML and store it at `/course/16/coredns_backup.yaml`. Make sure you be able to fast recover from the backup\n2. Modify the CoreDNS configuration in the cluster so that `SERVICE.NAMESPACE.custom-domain` resolves the same as `SERVICE.NAMESPACE.cluster.local` (in addition to it)\n\nTest your configuration for example from a Pod with `busybox:1` image. These commands should result in an IP address:\n\nnslookup kubernetes.default.svc.cluster.local\nnslookup kubernetes.default.svc.custom-domain",
+      "target": "cka5774"
+    },
+    {
+      "id": "A17",
+      "title": "Find Container of Pod and check info",
+      "body": "Complete this item using: `ssh cka2556`\n\nIn Namespace `project-tiger` create a Pod named `tigers-reunite` of image `httpd:2-alpine` with labels `pod=container` and `container=pod`. Identify out on which node the Pod is scheduled. Ssh into that node and find the containerd container belonging to that Pod.\n\nUsing command `crictl`:\n1. Write out the ID of the container and the `info.runtimeType` into `/course/17/pod-container.txt` on `cka2556`\n2. Write out the logs of the container into `/course/17/pod-container.log` on `cka2556`\n\nNote.  You may connect to a worker node using `ssh cka2556-node1` or `ssh cka2556-node2` from `cka2556`",
+      "target": "cka2556"
+    }
+  ]
+}

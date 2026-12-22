@@ -1,0 +1,1029 @@
+{
+  "schema": 1,
+  "desktop": "mock-a-desktop",
+  "machines": {
+    "room1": {
+      "ip": "10.42.0.11",
+      "user": "labworker",
+      "key": "access",
+      "port": 22
+    },
+    "room2": {
+      "ip": "10.42.0.12",
+      "user": "labworker",
+      "key": "access",
+      "port": 22
+    },
+    "room3": {
+      "ip": "10.42.0.13",
+      "user": "labworker",
+      "key": "access",
+      "port": 22
+    },
+    "room4": {
+      "ip": "10.42.0.14",
+      "user": "labworker",
+      "key": "access",
+      "port": 22
+    },
+    "room5": {
+      "ip": "10.42.0.15",
+      "user": "labworker",
+      "key": "access",
+      "port": 22
+    }
+  },
+  "routes": {
+    "cka9412": "room1",
+    "cka7968": "room2",
+    "cka3962": "room3",
+    "cka2556": "room4",
+    "cka5774": "room5"
+  },
+  "items": {
+    "A01": {
+      "setup": [
+        {
+          "machine": "room4",
+          "root": true,
+          "timeout": 20,
+          "script": "set -eu\nif [ ! -f /run/practice-ready ] && ! systemctl is-active --quiet practice-init; then\n umask 077\ncat > /run/practice-init <<'BOOTSTRAP'\nset -euo pipefail\nexport KUBECONFIG=/etc/kubernetes/admin.conf DEBIAN_FRONTEND=noninteractive\nhostnamectl set-hostname cka2556\ngrep -qw cka2556 /etc/hosts || echo '127.0.1.1 cka2556' >> /etc/hosts\nif [ ! -s /etc/kubernetes/admin.conf ]; then\n\napt-get -o Acquire::Retries=3 update -qq\napt-get install -y -qq --no-install-recommends curl ca-certificates gnupg python3-yaml openssl bash-completion\nversion=1.37.4\nmkdir -p /etc/apt/keyrings /etc/containerd\nprintf 'overlay\\nbr_netfilter\\n' >/etc/modules-load.d/lab.conf\nmodprobe overlay\nmodprobe br_netfilter\nprintf 'net.ipv4.ip_forward = 1\\nnet.bridge.bridge-nf-call-iptables = 1\\n' >/etc/sysctl.d/99-lab.conf\nsysctl -p /etc/sysctl.d/99-lab.conf\ncurl -fsSL --retry 3 https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc\nprintf '%s\\n' 'deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu noble stable' >/etc/apt/sources.list.d/docker.list\nrepo=\"https://pkgs.k8s.io/core:/stable:/v${version%.*}/deb/\"\ncurl -fsSL --retry 3 \"${repo}Release.key\" | gpg --batch --yes --dearmor -o /etc/apt/keyrings/orchestration.gpg\necho \"deb [signed-by=/etc/apt/keyrings/orchestration.gpg] $repo /\" >/etc/apt/sources.list.d/orchestration.list\napt-get -o Acquire::Retries=3 -q update\npackage=$(apt-cache madison kubeadm | awk -v pattern=\"$version-\" 'index($3,pattern)==1 { if (!seen++) print $3 }')\ntest -n \"$package\"\napt-get -o Acquire::Retries=3 install -y --no-install-recommends containerd.io kubelet=\"$package\" kubeadm=\"$package\" kubectl=\"$package\" conntrack socat iptables\ncontainerd config default | sed 's/SystemdCgroup = false/SystemdCgroup = true/' >/etc/containerd/config.toml\nsystemctl restart containerd\nsystemctl enable --now kubelet\nkubeadm init --kubernetes-version=v\"$version\" --pod-network-cidr=10.244.0.0/16 --skip-token-print --skip-certificate-key-print >/dev/null\n\nfi\nif ! command -v crictl >/dev/null 2>&1; then\n  crictl_tmp=$(mktemp)\n  curl -fsSL --retry 3 https://github.com/kubernetes-sigs/cri-tools/releases/download/v1.31.1/crictl-v1.31.1-linux-amd64.tar.gz -o \"$crictl_tmp\"\n  echo \"0a03ba6b1e4c253d63627f8d210b2ea07675a8712587e697657b236d06d7d231  $crictl_tmp\" | sha256sum -c -\n  tar -C /usr/local/bin -xzf \"$crictl_tmp\" crictl\n  chmod 755 /usr/local/bin/crictl\n  rm -f \"$crictl_tmp\"\nfi\nprintf '%s\\n' 'runtime-endpoint: unix:///run/containerd/containerd.sock' 'image-endpoint: unix:///run/containerd/containerd.sock' 'timeout: 10' > /etc/crictl.yaml\nprintf 'runtime-endpoint: unix:///run/containerd/containerd.sock\\n' >/etc/crictl.yaml\ninstall -d -o labworker -g labworker -m700 /home/labworker/.kube\ninstall -o labworker -g labworker -m600 /etc/kubernetes/admin.conf /home/labworker/.kube/config\ntmp=$(mktemp)\ntrap 'rm -f \"$tmp\"' EXIT\ncurl -fsSL --retry 3 https://github.com/flannel-io/flannel/releases/download/v0.29.0/kube-flannel.yml -o \"$tmp\"\necho \"7d26cd507c544cadf9efc2f13f48e9820bc2e593cdd0ea3149f3649c50799b5e  $tmp\" | sha256sum -c -\nkubectl apply --dry-run=client -f \"$tmp\" >/dev/null\nkubectl apply -f \"$tmp\" >/dev/null\n\nif kubectl get nodes -o jsonpath='{.items[*].spec.taints[*].key}' | grep -q node-role.kubernetes.io/control-plane; then\n kubectl taint node cka2556 node-role.kubernetes.io/control-plane-\nfi\nkubectl wait --for=condition=Ready node --all --timeout=180s\nkubectl -n kube-system rollout status deployment/coredns --timeout=180s\nkubectl get --raw=/readyz\n\ncrictl pull nginx:1-alpine\ncrictl pull httpd:2-alpine\n\napt-get install -y --no-install-recommends docker-ce docker-ce-cli\nsystemctl enable --now docker\niptables -P FORWARD ACCEPT\nmkdir -p /root/node-build\ncd /root/node-build\nif ! docker image inspect practice-node:1 >/dev/null 2>&1; then\ncat > bootstrap <<'CONTENT'\nset -eu\n\napt-get -o Acquire::Retries=3 update -qq\napt-get install -y -qq --no-install-recommends curl ca-certificates gnupg python3-yaml openssl bash-completion\n\napt-get install -y -qq systemd systemd-sysv openssh-server sudo iproute2 iptables kmod conntrack socat ethtool vim-tiny\nversion=1.37.4\nmkdir -p /etc/apt/keyrings /etc/containerd\ncurl -fsSL --retry 3 https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc\nprintf '%s\\n' 'deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu noble stable' >/etc/apt/sources.list.d/docker.list\nrepo=\"https://pkgs.k8s.io/core:/stable:/v${version%.*}/deb/\"\ncurl -fsSL --retry 3 \"${repo}Release.key\" | gpg --batch --yes --dearmor -o /etc/apt/keyrings/orchestration.gpg\necho \"deb [signed-by=/etc/apt/keyrings/orchestration.gpg] $repo /\" >/etc/apt/sources.list.d/orchestration.list\napt-get -o Acquire::Retries=3 -q update\npackage=$(apt-cache madison kubeadm | awk -v pattern=\"$version-\" 'index($3,pattern)==1 { if (!seen++) print $3 }')\ntest -n \"$package\"\napt-get -o Acquire::Retries=3 install -y --no-install-recommends containerd.io kubelet=\"$package\" kubeadm=\"$package\" kubectl=\"$package\" conntrack socat iptables\ncontainerd config default | sed 's/SystemdCgroup = false/SystemdCgroup = true/' >/etc/containerd/config.toml\n\nuseradd -m -s /bin/bash labworker\necho 'labworker ALL=(ALL) NOPASSWD:ALL' >/etc/sudoers.d/labworker\nprintf 'runtime-endpoint: unix:///run/containerd/containerd.sock\\n' >/etc/crictl.yaml\nsystemctl enable containerd kubelet ssh\nrm -f /etc/ssh/ssh_host_*\nsystemctl mask systemd-networkd systemd-resolved systemd-udevd systemd-logind\nsed -i 's/^#*UsePAM .*/UsePAM no/' /etc/ssh/sshd_config\necho 'UsePAM no' > /etc/ssh/sshd_config.d/01-lab.conf\necho 'labworker:*' | chpasswd -e\ntruncate -s 0 /etc/machine-id\nCONTENT\ncat > Dockerfile <<'CONTENT'\nFROM ubuntu:24.04\nENV DEBIAN_FRONTEND=noninteractive container=docker\nCOPY bootstrap /root/bootstrap\nRUN bash /root/bootstrap\nSTOPSIGNAL SIGRTMIN+3\nCMD [\"/sbin/init\"]\nCONTENT\n\ndocker build --network=host -t practice-node:1 .\nfi\nkey=/home/labworker/.ssh/id_ed25519\nif [ ! -s \"$key\" ]; then\n sudo -u labworker ssh-keygen -q -t ed25519 -N '' -f \"$key\"\nfi\nfor node in cka2556-node1 cka2556-node2; do\n dir=/srv/nodes/$node\n mkdir -p \"$dir\"/{logs,cri}\n if ! docker inspect \"$node\" >/dev/null 2>&1; then\n  docker run -d -v /var/lib/containerd --name \"$node\" --hostname \"$node\" --privileged --cgroupns=private --restart unless-stopped \\\n   --tmpfs /run --tmpfs /tmp -v /lib/modules:/lib/modules:ro -v \"$dir/logs:/var/log/pods\" \\\n   -v \"$dir/cri:/run/containerd\" --sysctl net.ipv4.ip_forward=1 practice-node:1\n fi\n ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' \"$node\")\n if ! getent hosts \"$node\" >/dev/null; then echo \"$ip $node\" >> /etc/hosts; fi\n docker cp \"$(command -v crictl)\" \"$node:/usr/local/bin/crictl\"\n for i in {1..60}; do if docker exec \"$node\" systemctl is-active --quiet containerd && docker exec \"$node\" crictl info >/dev/null 2>&1; then break; fi; sleep 1; done\n docker exec -i \"$node\" bash -ec 'ssh-keygen -A; install -d -m 0755 /run/sshd; systemctl reset-failed ssh || true; systemctl restart ssh; install -do labworker -g labworker -m700 /home/labworker/.ssh; cat >/home/labworker/.ssh/authorized_keys' < \"$key.pub\"\n ssh-keyscan -T 4 -t ed25519 \"$node\" >>/home/labworker/.ssh/known_hosts\n docker exec \"$node\" crictl pull nginx:1-alpine\n\n docker exec \"$node\" crictl pull httpd:2-alpine\n docker exec \"$node\" crictl pull registry.k8s.io/pause:3.10\n if ! docker exec \"$node\" test -s /etc/kubernetes/kubelet.conf; then\n   join=$(kubeadm token create --print-join-command)\n   docker exec \"$node\" $join --ignore-preflight-errors=SystemVerification\n fi\n for attempt in {1..60}; do if kubectl get node/\"$node\" >/dev/null 2>&1; then break; fi; sleep 2; done\n kubectl wait --for=condition=Ready node/\"$node\" --timeout=100s\n\ndone\n\nkubectl taint nodes -l node-role.kubernetes.io/control-plane node-role.kubernetes.io/control-plane:NoSchedule --overwrite\n\ntouch /run/base-ready\ntouch /run/practice-ready\nBOOTSTRAP\n\n systemd-run --collect --unit=practice-init /bin/bash /run/practice-init\nfi\n"
+        },
+        {
+          "machine": "room3",
+          "root": true,
+          "timeout": 20,
+          "script": "set -eu\nif [ ! -f /run/practice-ready ] && ! systemctl is-active --quiet practice-init; then\n umask 077\ncat > /run/practice-init <<'BOOTSTRAP'\nset -euo pipefail\nexport KUBECONFIG=/etc/kubernetes/admin.conf DEBIAN_FRONTEND=noninteractive\nhostnamectl set-hostname cka3962\ngrep -qw cka3962 /etc/hosts || echo '127.0.1.1 cka3962' >> /etc/hosts\nif [ ! -s /etc/kubernetes/admin.conf ]; then\n\napt-get -o Acquire::Retries=3 update -qq\napt-get install -y -qq --no-install-recommends curl ca-certificates gnupg python3-yaml openssl bash-completion\nversion=1.37.4\nmkdir -p /etc/apt/keyrings /etc/containerd\nprintf 'overlay\\nbr_netfilter\\n' >/etc/modules-load.d/lab.conf\nmodprobe overlay\nmodprobe br_netfilter\nprintf 'net.ipv4.ip_forward = 1\\nnet.bridge.bridge-nf-call-iptables = 1\\n' >/etc/sysctl.d/99-lab.conf\nsysctl -p /etc/sysctl.d/99-lab.conf\ncurl -fsSL --retry 3 https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc\nprintf '%s\\n' 'deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu noble stable' >/etc/apt/sources.list.d/docker.list\nrepo=\"https://pkgs.k8s.io/core:/stable:/v${version%.*}/deb/\"\ncurl -fsSL --retry 3 \"${repo}Release.key\" | gpg --batch --yes --dearmor -o /etc/apt/keyrings/orchestration.gpg\necho \"deb [signed-by=/etc/apt/keyrings/orchestration.gpg] $repo /\" >/etc/apt/sources.list.d/orchestration.list\napt-get -o Acquire::Retries=3 -q update\npackage=$(apt-cache madison kubeadm | awk -v pattern=\"$version-\" 'index($3,pattern)==1 { if (!seen++) print $3 }')\ntest -n \"$package\"\napt-get -o Acquire::Retries=3 install -y --no-install-recommends containerd.io kubelet=\"$package\" kubeadm=\"$package\" kubectl=\"$package\" conntrack socat iptables\ncontainerd config default | sed 's/SystemdCgroup = false/SystemdCgroup = true/' >/etc/containerd/config.toml\nsystemctl restart containerd\nsystemctl enable --now kubelet\nkubeadm init --kubernetes-version=v\"$version\" --pod-network-cidr=10.244.0.0/16 --skip-token-print --skip-certificate-key-print >/dev/null\n\nfi\nif ! command -v crictl >/dev/null 2>&1; then\n  crictl_tmp=$(mktemp)\n  curl -fsSL --retry 3 https://github.com/kubernetes-sigs/cri-tools/releases/download/v1.31.1/crictl-v1.31.1-linux-amd64.tar.gz -o \"$crictl_tmp\"\n  echo \"0a03ba6b1e4c253d63627f8d210b2ea07675a8712587e697657b236d06d7d231  $crictl_tmp\" | sha256sum -c -\n  tar -C /usr/local/bin -xzf \"$crictl_tmp\" crictl\n  chmod 755 /usr/local/bin/crictl\n  rm -f \"$crictl_tmp\"\nfi\nprintf '%s\\n' 'runtime-endpoint: unix:///run/containerd/containerd.sock' 'image-endpoint: unix:///run/containerd/containerd.sock' 'timeout: 10' > /etc/crictl.yaml\nprintf 'runtime-endpoint: unix:///run/containerd/containerd.sock\\n' >/etc/crictl.yaml\ninstall -d -o labworker -g labworker -m700 /home/labworker/.kube\ninstall -o labworker -g labworker -m600 /etc/kubernetes/admin.conf /home/labworker/.kube/config\ntmp=$(mktemp)\ntrap 'rm -f \"$tmp\"' EXIT\ncurl -fsSL --retry 3 https://github.com/flannel-io/flannel/releases/download/v0.29.0/kube-flannel.yml -o \"$tmp\"\necho \"7d26cd507c544cadf9efc2f13f48e9820bc2e593cdd0ea3149f3649c50799b5e  $tmp\" | sha256sum -c -\nkubectl apply --dry-run=client -f \"$tmp\" >/dev/null\nkubectl apply -f \"$tmp\" >/dev/null\n\nif kubectl get nodes -o jsonpath='{.items[*].spec.taints[*].key}' | grep -q node-role.kubernetes.io/control-plane; then\n kubectl taint node cka3962 node-role.kubernetes.io/control-plane-\nfi\nkubectl wait --for=condition=Ready node --all --timeout=180s\nkubectl -n kube-system rollout status deployment/coredns --timeout=180s\nkubectl get --raw=/readyz\n\ncrictl pull nginx:1-alpine\n\napt-get install -y --no-install-recommends docker-ce docker-ce-cli\nsystemctl enable --now docker\niptables -P FORWARD ACCEPT\nmkdir -p /root/node-build\ncd /root/node-build\nif ! docker image inspect practice-node:1 >/dev/null 2>&1; then\ncat > bootstrap <<'CONTENT'\nset -eu\n\napt-get -o Acquire::Retries=3 update -qq\napt-get install -y -qq --no-install-recommends curl ca-certificates gnupg python3-yaml openssl bash-completion\n\napt-get install -y -qq systemd systemd-sysv openssh-server sudo iproute2 iptables kmod conntrack socat ethtool vim-tiny\nversion=1.37.4\nmkdir -p /etc/apt/keyrings /etc/containerd\ncurl -fsSL --retry 3 https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc\nprintf '%s\\n' 'deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu noble stable' >/etc/apt/sources.list.d/docker.list\nrepo=\"https://pkgs.k8s.io/core:/stable:/v${version%.*}/deb/\"\ncurl -fsSL --retry 3 \"${repo}Release.key\" | gpg --batch --yes --dearmor -o /etc/apt/keyrings/orchestration.gpg\necho \"deb [signed-by=/etc/apt/keyrings/orchestration.gpg] $repo /\" >/etc/apt/sources.list.d/orchestration.list\napt-get -o Acquire::Retries=3 -q update\npackage=$(apt-cache madison kubeadm | awk -v pattern=\"$version-\" 'index($3,pattern)==1 { if (!seen++) print $3 }')\ntest -n \"$package\"\napt-get -o Acquire::Retries=3 install -y --no-install-recommends containerd.io kubelet=\"$package\" kubeadm=\"$package\" kubectl=\"$package\" conntrack socat iptables\ncontainerd config default | sed 's/SystemdCgroup = false/SystemdCgroup = true/' >/etc/containerd/config.toml\n\nuseradd -m -s /bin/bash labworker\necho 'labworker ALL=(ALL) NOPASSWD:ALL' >/etc/sudoers.d/labworker\nprintf 'runtime-endpoint: unix:///run/containerd/containerd.sock\\n' >/etc/crictl.yaml\nsystemctl enable containerd kubelet ssh\nrm -f /etc/ssh/ssh_host_*\nsystemctl mask systemd-networkd systemd-resolved systemd-udevd systemd-logind\nsed -i 's/^#*UsePAM .*/UsePAM no/' /etc/ssh/sshd_config\necho 'UsePAM no' > /etc/ssh/sshd_config.d/01-lab.conf\necho 'labworker:*' | chpasswd -e\ntruncate -s 0 /etc/machine-id\n\napt-get install -y dpkg-dev\nmkdir -p /srv/debs\ncd /srv/debs\napt-get download kubelet=\"$package\" kubeadm=\"$package\" kubectl=\"$package\"\nolder=$(apt-cache madison kubeadm | awk '$3 ~ /^1[.]37[.]0-/ {print $3}' | head -1)\ntest -n \"$older\"\napt-get install -y --allow-downgrades kubeadm=\"$older\" kubelet=\"$older\" kubectl=\"$older\"\ndpkg-scanpackages . /dev/null > Packages\necho 'deb [trusted=yes] file:/srv/debs ./' >/etc/apt/sources.list\nfind /etc/apt/sources.list.d/ -type f -delete\napt-get update -qq\nCONTENT\ncat > Dockerfile <<'CONTENT'\nFROM ubuntu:24.04\nENV DEBIAN_FRONTEND=noninteractive container=docker\nCOPY bootstrap /root/bootstrap\nRUN bash /root/bootstrap\nSTOPSIGNAL SIGRTMIN+3\nCMD [\"/sbin/init\"]\nCONTENT\n\ndocker build --network=host -t practice-node:1 .\nfi\nkey=/home/labworker/.ssh/id_ed25519\nif [ ! -s \"$key\" ]; then\n sudo -u labworker ssh-keygen -q -t ed25519 -N '' -f \"$key\"\nfi\nfor node in cka3962-node1; do\n dir=/srv/nodes/$node\n mkdir -p \"$dir\"/{logs,cri}\n if ! docker inspect \"$node\" >/dev/null 2>&1; then\n  docker run -d -v /var/lib/containerd --name \"$node\" --hostname \"$node\" --privileged --cgroupns=private --restart unless-stopped \\\n   --tmpfs /run --tmpfs /tmp -v /lib/modules:/lib/modules:ro -v \"$dir/logs:/var/log/pods\" \\\n   -v \"$dir/cri:/run/containerd\" --sysctl net.ipv4.ip_forward=1 practice-node:1\n fi\n ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' \"$node\")\n if ! getent hosts \"$node\" >/dev/null; then echo \"$ip $node\" >> /etc/hosts; fi\n docker cp \"$(command -v crictl)\" \"$node:/usr/local/bin/crictl\"\n for i in {1..60}; do if docker exec \"$node\" systemctl is-active --quiet containerd && docker exec \"$node\" crictl info >/dev/null 2>&1; then break; fi; sleep 1; done\n docker exec -i \"$node\" bash -ec 'ssh-keygen -A; install -d -m 0755 /run/sshd; systemctl reset-failed ssh || true; systemctl restart ssh; install -do labworker -g labworker -m700 /home/labworker/.ssh; cat >/home/labworker/.ssh/authorized_keys' < \"$key.pub\"\n ssh-keyscan -T 4 -t ed25519 \"$node\" >>/home/labworker/.ssh/known_hosts\n docker exec \"$node\" crictl pull nginx:1-alpine\n\ndone\n\nfor image in $(kubectl get daemonsets -A -o jsonpath='{range .items[*].spec.template.spec}{.initContainers[*].image}{\" \"}{.containers[*].image}{\" \"}{end}') $(kubeadm config images list --kubernetes-version=v1.37.4 | grep '/pause:') $(crictl images -o json | python3 -c 'import json,sys;print(\" \".join(t for i in json.load(sys.stdin)[\"images\"] for t in i[\"repoTags\"] if \"/pause:\" in t))'); do\n if ctr -n k8s.io images ls -q | grep -Fx \"$image\" >/dev/null; then\n  cache=$(mktemp)\n  ctr -n k8s.io images export --platform linux/amd64 \"$cache\" \"$image\"\n  docker cp \"$cache\" \"$node:/lab-cache.tar\"\n  docker exec \"$node\" ctr -n k8s.io images import --platform linux/amd64 /lab-cache.tar\n  docker exec \"$node\" rm -f /lab-cache.tar\n  rm -f \"$cache\"\n else\n  docker exec \"$node\" crictl pull \"$image\"\n fi\ndone\n\ntouch /run/base-ready\ntouch /run/practice-ready\nBOOTSTRAP\n\n systemd-run --collect --unit=practice-init /bin/bash /run/practice-init\nfi\n"
+        },
+        {
+          "machine": "room2",
+          "root": true,
+          "timeout": 20,
+          "script": "set -eu\nif [ ! -f /run/practice-ready ] && ! systemctl is-active --quiet practice-init; then\n umask 077\ncat > /run/practice-init <<'BOOTSTRAP'\nset -euo pipefail\nexport KUBECONFIG=/etc/kubernetes/admin.conf DEBIAN_FRONTEND=noninteractive\nhostnamectl set-hostname cka7968\ngrep -qw cka7968 /etc/hosts || echo '127.0.1.1 cka7968' >> /etc/hosts\nif [ ! -s /etc/kubernetes/admin.conf ]; then\n\napt-get -o Acquire::Retries=3 update -qq\napt-get install -y -qq --no-install-recommends curl ca-certificates gnupg python3-yaml openssl bash-completion\nversion=1.37.4\nmkdir -p /etc/apt/keyrings /etc/containerd\nprintf 'overlay\\nbr_netfilter\\n' >/etc/modules-load.d/lab.conf\nmodprobe overlay\nmodprobe br_netfilter\nprintf 'net.ipv4.ip_forward = 1\\nnet.bridge.bridge-nf-call-iptables = 1\\n' >/etc/sysctl.d/99-lab.conf\nsysctl -p /etc/sysctl.d/99-lab.conf\ncurl -fsSL --retry 3 https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc\nprintf '%s\\n' 'deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu noble stable' >/etc/apt/sources.list.d/docker.list\nrepo=\"https://pkgs.k8s.io/core:/stable:/v${version%.*}/deb/\"\ncurl -fsSL --retry 3 \"${repo}Release.key\" | gpg --batch --yes --dearmor -o /etc/apt/keyrings/orchestration.gpg\necho \"deb [signed-by=/etc/apt/keyrings/orchestration.gpg] $repo /\" >/etc/apt/sources.list.d/orchestration.list\napt-get -o Acquire::Retries=3 -q update\npackage=$(apt-cache madison kubeadm | awk -v pattern=\"$version-\" 'index($3,pattern)==1 { if (!seen++) print $3 }')\ntest -n \"$package\"\napt-get -o Acquire::Retries=3 install -y --no-install-recommends containerd.io kubelet=\"$package\" kubeadm=\"$package\" kubectl=\"$package\" conntrack socat iptables\ncontainerd config default | sed 's/SystemdCgroup = false/SystemdCgroup = true/' >/etc/containerd/config.toml\nsystemctl restart containerd\nsystemctl enable --now kubelet\nkubeadm init --kubernetes-version=v\"$version\" --pod-network-cidr=10.244.0.0/16 --skip-token-print --skip-certificate-key-print >/dev/null\n\nfi\nif ! command -v crictl >/dev/null 2>&1; then\n  crictl_tmp=$(mktemp)\n  curl -fsSL --retry 3 https://github.com/kubernetes-sigs/cri-tools/releases/download/v1.31.1/crictl-v1.31.1-linux-amd64.tar.gz -o \"$crictl_tmp\"\n  echo \"0a03ba6b1e4c253d63627f8d210b2ea07675a8712587e697657b236d06d7d231  $crictl_tmp\" | sha256sum -c -\n  tar -C /usr/local/bin -xzf \"$crictl_tmp\" crictl\n  chmod 755 /usr/local/bin/crictl\n  rm -f \"$crictl_tmp\"\nfi\nprintf '%s\\n' 'runtime-endpoint: unix:///run/containerd/containerd.sock' 'image-endpoint: unix:///run/containerd/containerd.sock' 'timeout: 10' > /etc/crictl.yaml\nprintf 'runtime-endpoint: unix:///run/containerd/containerd.sock\\n' >/etc/crictl.yaml\ninstall -d -o labworker -g labworker -m700 /home/labworker/.kube\ninstall -o labworker -g labworker -m600 /etc/kubernetes/admin.conf /home/labworker/.kube/config\ntmp=$(mktemp)\ntrap 'rm -f \"$tmp\"' EXIT\ncurl -fsSL --retry 3 https://github.com/flannel-io/flannel/releases/download/v0.29.0/kube-flannel.yml -o \"$tmp\"\necho \"7d26cd507c544cadf9efc2f13f48e9820bc2e593cdd0ea3149f3649c50799b5e  $tmp\" | sha256sum -c -\nkubectl apply --dry-run=client -f \"$tmp\" >/dev/null\nkubectl apply -f \"$tmp\" >/dev/null\n\nif kubectl get nodes -o jsonpath='{.items[*].spec.taints[*].key}' | grep -q node-role.kubernetes.io/control-plane; then\n kubectl taint node cka7968 node-role.kubernetes.io/control-plane-\nfi\nkubectl wait --for=condition=Ready node --all --timeout=180s\nkubectl -n kube-system rollout status deployment/coredns --timeout=180s\nkubectl get --raw=/readyz\n\ncrictl pull nginx:1-alpine\ncrictl pull httpd:2-alpine\n\ntouch /run/base-ready\n(\nset -euo pipefail\nexport KUBECONFIG=/etc/kubernetes/admin.conf DEBIAN_FRONTEND=noninteractive\ninstall -d -o labworker -g labworker /course/2\ncat > /course/2/cluster-issuer.yaml <<'CONTENT'\napiVersion: cert-manager.io/v1\nkind: ClusterIssuer\nmetadata:\n  name: lab-root\nspec:\n  selfSigned: {}\nCONTENT\n\nchown labworker:labworker /course/2/cluster-issuer.yaml\ncurl -fsSL --retry 3 https://get.helm.sh/helm-v3.18.6-linux-amd64.tar.gz | tar -xz -C /usr/local/bin --strip-components=1 linux-amd64/helm\nmkdir -p /srv/chart-cache\ncd /srv/chart-cache\nhelm pull cert-manager --repo https://charts.jetstack.io --version v1.19.2\nhelm repo index .\nif ! systemctl is-active --quiet local-charts; then\n systemd-run --unit=local-charts --collect python3 -m http.server 8879 --bind 127.0.0.1 --directory /srv/chart-cache\nfi\ncurl -fsS --retry 5 --retry-connrefused http://127.0.0.1:8879/index.yaml >/dev/null\nsudo -Hu labworker helm repo add jetstack http://127.0.0.1:8879 --force-update\nhelm template cert-manager ./cert-manager-v1.19.2.tgz --namespace cert-manager --set crds.enabled=true | awk '/^ +image:/{gsub(/\"/,\"\",$2); print $2}' | sort -u | xargs -rn1 -P3 crictl pull\ncrictl pull quay.io/jetstack/cert-manager-acmesolver:v1.19.2\n\n)\ntouch /run/phase-2\n(\nset -euo pipefail\nexport KUBECONFIG=/etc/kubernetes/admin.conf DEBIAN_FRONTEND=noninteractive\ninstall -d -o labworker -g labworker /course/13\nkubectl apply -f - <<'OBJECTS'\n{\"apiVersion\":\"v1\",\"kind\":\"Namespace\",\"metadata\":{\"name\":\"project-r500\"}}\nOBJECTS\ncat > /course/13/ingress.yaml <<'CONTENT'\n{\n  \"apiVersion\": \"networking.k8s.io/v1\",\n  \"kind\": \"Ingress\",\n  \"metadata\": {\n    \"namespace\": \"project-r500\",\n    \"name\": \"legacy\"\n  },\n  \"spec\": {\n    \"ingressClassName\": \"nginx\",\n    \"rules\": [\n      {\n        \"host\": \"lab.test\",\n        \"http\": {\n          \"paths\": [\n            {\n              \"path\": \"/desktop\",\n              \"pathType\": \"Prefix\",\n              \"backend\": {\n                \"service\": {\n                  \"name\": \"desktop\",\n                  \"port\": {\n                    \"number\": 80\n                  }\n                }\n              }\n            },\n            {\n              \"path\": \"/mobile\",\n              \"pathType\": \"Prefix\",\n              \"backend\": {\n                \"service\": {\n                  \"name\": \"mobile\",\n                  \"port\": {\n                    \"number\": 80\n                  }\n                }\n              }\n            }\n          ]\n        }\n      }\n    ]\n  }\n}\nCONTENT\nkubectl apply -f - <<'OBJECTS'\n{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"desktop\",\"namespace\":\"project-r500\"},\"spec\":{\"replicas\":1,\"selector\":{\"matchLabels\":{\"app\":\"desktop\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"desktop\"}},\"spec\":{\"containers\":[{\"name\":\"main\",\"image\":\"nginx:1-alpine\",\"resources\":{\"requests\":{\"cpu\":\"10m\"}},\"command\":[\"sh\",\"-c\",\"echo 'server { listen 80; location / { return 200 \\\"desktop\\\"; } }' >/etc/nginx/conf.d/default.conf; exec nginx -g 'daemon off;'\"]}]}}}}\n---\n{\"apiVersion\":\"v1\",\"kind\":\"Service\",\"metadata\":{\"name\":\"desktop\",\"namespace\":\"project-r500\"},\"spec\":{\"selector\":{\"app\":\"desktop\"},\"ports\":[{\"port\":80,\"targetPort\":80}]}}\n---\n{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"mobile\",\"namespace\":\"project-r500\"},\"spec\":{\"replicas\":1,\"selector\":{\"matchLabels\":{\"app\":\"mobile\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"mobile\"}},\"spec\":{\"containers\":[{\"name\":\"main\",\"image\":\"nginx:1-alpine\",\"resources\":{\"requests\":{\"cpu\":\"10m\"}},\"command\":[\"sh\",\"-c\",\"echo 'server { listen 80; location / { return 200 \\\"mobile\\\"; } }' >/etc/nginx/conf.d/default.conf; exec nginx -g 'daemon off;'\"]}]}}}}\n---\n{\"apiVersion\":\"v1\",\"kind\":\"Service\",\"metadata\":{\"name\":\"mobile\",\"namespace\":\"project-r500\"},\"spec\":{\"selector\":{\"app\":\"mobile\"},\"ports\":[{\"port\":80,\"targetPort\":80}]}}\nOBJECTS\n\npython3 -c 'import json,yaml; p=\"/course/13/ingress.yaml\"; d=json.load(open(p)); yaml.safe_dump(d,open(p,\"w\"),sort_keys=False)'\nchown labworker:labworker /course/13/ingress.yaml\nkubectl apply --server-side -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.2.1/standard-install.yaml\nroot=https://raw.githubusercontent.com/nginx/nginx-gateway-fabric/v1.6.2/deploy\nkubectl apply -f \"$root/crds.yaml\"\nkubectl apply -f \"$root/default/deploy.yaml\"\nkubectl -n nginx-gateway rollout status deploy/nginx-gateway --timeout=150s\nkubectl apply -f - <<'OBJECTS'\n{\"apiVersion\":\"gateway.networking.k8s.io/v1\",\"kind\":\"Gateway\",\"metadata\":{\"name\":\"edge\",\"namespace\":\"project-r500\"},\"spec\":{\"gatewayClassName\":\"nginx\",\"listeners\":[{\"name\":\"http\",\"protocol\":\"HTTP\",\"port\":80,\"hostname\":\"lab.test\"}]}}\nOBJECTS\n\nkubectl -n project-r500 wait --for=condition=Programmed gateway/edge --timeout=90s\nkubectl -n nginx-gateway patch svc nginx-gateway --type=strategic -p '{\"spec\":{\"type\":\"NodePort\",\"ports\":[{\"port\":80,\"nodePort\":30080}]}}'\ngrep -Fqw lab.test /etc/hosts || echo '10.42.0.12 lab.test' >>/etc/hosts\n\n)\ntouch /run/phase-13\n(\nset -euo pipefail\nexport KUBECONFIG=/etc/kubernetes/admin.conf DEBIAN_FRONTEND=noninteractive\nkubectl apply -f - <<'OBJECTS'\n{\"apiVersion\":\"v1\",\"kind\":\"Namespace\",\"metadata\":{\"name\":\"project-snake\"}}\nOBJECTS\nkubectl apply -f - <<'OBJECTS'\n{\"apiVersion\":\"v1\",\"kind\":\"Pod\",\"metadata\":{\"name\":\"backend-blue\",\"namespace\":\"project-snake\",\"labels\":{\"app\":\"backend\"}},\"spec\":{\"containers\":[{\"name\":\"main\",\"image\":\"nginx:1-alpine\",\"command\":[\"sh\",\"-c\",\"sed -i 's/listen  *80;/listen 80; listen 1111; listen 2222; listen 3333;/' /etc/nginx/conf.d/default.conf; exec nginx -g 'daemon off;'\"]}]}}\n---\n{\"apiVersion\":\"v1\",\"kind\":\"Pod\",\"metadata\":{\"name\":\"backend-green\",\"namespace\":\"project-snake\",\"labels\":{\"app\":\"backend\"}},\"spec\":{\"containers\":[{\"name\":\"main\",\"image\":\"nginx:1-alpine\",\"command\":[\"sh\",\"-c\",\"sed -i 's/listen  *80;/listen 80; listen 1111; listen 2222; listen 3333;/' /etc/nginx/conf.d/default.conf; exec nginx -g 'daemon off;'\"]}]}}\n---\n{\"apiVersion\":\"v1\",\"kind\":\"Pod\",\"metadata\":{\"name\":\"db1-blue\",\"namespace\":\"project-snake\",\"labels\":{\"app\":\"db1\"}},\"spec\":{\"containers\":[{\"name\":\"main\",\"image\":\"nginx:1-alpine\",\"command\":[\"sh\",\"-c\",\"sed -i 's/listen  *80;/listen 80; listen 1111; listen 2222; listen 3333;/' /etc/nginx/conf.d/default.conf; exec nginx -g 'daemon off;'\"]}]}}\n---\n{\"apiVersion\":\"v1\",\"kind\":\"Pod\",\"metadata\":{\"name\":\"db1-green\",\"namespace\":\"project-snake\",\"labels\":{\"app\":\"db1\"}},\"spec\":{\"containers\":[{\"name\":\"main\",\"image\":\"nginx:1-alpine\",\"command\":[\"sh\",\"-c\",\"sed -i 's/listen  *80;/listen 80; listen 1111; listen 2222; listen 3333;/' /etc/nginx/conf.d/default.conf; exec nginx -g 'daemon off;'\"]}]}}\n---\n{\"apiVersion\":\"v1\",\"kind\":\"Pod\",\"metadata\":{\"name\":\"db2-blue\",\"namespace\":\"project-snake\",\"labels\":{\"app\":\"db2\"}},\"spec\":{\"containers\":[{\"name\":\"main\",\"image\":\"nginx:1-alpine\",\"command\":[\"sh\",\"-c\",\"sed -i 's/listen  *80;/listen 80; listen 1111; listen 2222; listen 3333;/' /etc/nginx/conf.d/default.conf; exec nginx -g 'daemon off;'\"]}]}}\n---\n{\"apiVersion\":\"v1\",\"kind\":\"Pod\",\"metadata\":{\"name\":\"db2-green\",\"namespace\":\"project-snake\",\"labels\":{\"app\":\"db2\"}},\"spec\":{\"containers\":[{\"name\":\"main\",\"image\":\"nginx:1-alpine\",\"command\":[\"sh\",\"-c\",\"sed -i 's/listen  *80;/listen 80; listen 1111; listen 2222; listen 3333;/' /etc/nginx/conf.d/default.conf; exec nginx -g 'daemon off;'\"]}]}}\n---\n{\"apiVersion\":\"v1\",\"kind\":\"Pod\",\"metadata\":{\"name\":\"vault-blue\",\"namespace\":\"project-snake\",\"labels\":{\"app\":\"vault\"}},\"spec\":{\"containers\":[{\"name\":\"main\",\"image\":\"nginx:1-alpine\",\"command\":[\"sh\",\"-c\",\"sed -i 's/listen  *80;/listen 80; listen 1111; listen 2222; listen 3333;/' /etc/nginx/conf.d/default.conf; exec nginx -g 'daemon off;'\"]}]}}\n---\n{\"apiVersion\":\"v1\",\"kind\":\"Pod\",\"metadata\":{\"name\":\"vault-green\",\"namespace\":\"project-snake\",\"labels\":{\"app\":\"vault\"}},\"spec\":{\"containers\":[{\"name\":\"main\",\"image\":\"nginx:1-alpine\",\"command\":[\"sh\",\"-c\",\"sed -i 's/listen  *80;/listen 80; listen 1111; listen 2222; listen 3333;/' /etc/nginx/conf.d/default.conf; exec nginx -g 'daemon off;'\"]}]}}\nOBJECTS\n\ncurl -fsSL --retry 3 https://raw.githubusercontent.com/cloudnativelabs/kube-router/v2.4.0/daemonset/kubeadm-kuberouter.yaml | python3 -c '\nimport yaml,sys\nfor d in yaml.safe_load_all(sys.stdin):\n if not d:continue\n if d[\"kind\"]==\"DaemonSet\":\n  s=d[\"spec\"][\"template\"][\"spec\"]\n  s.pop(\"initContainers\",None)\n  c=s[\"containers\"][0]\n  c.update(args=[\"--run-router=false\",\"--run-firewall=true\",\"--run-service-proxy=false\",\"--kubeconfig=\"])\n  c.pop(\"livenessProbe\",None)\n print(\"---\")\n print(yaml.safe_dump(d))' | kubectl apply -f -\nkubectl -n kube-system rollout status daemonset/kube-router --timeout=120s\nkubectl -n project-snake wait --for=condition=Ready pods --all --timeout=60s\n\n)\ntouch /run/phase-15\ntouch /run/practice-ready\nBOOTSTRAP\n\n systemd-run --collect --unit=practice-init /bin/bash /run/practice-init\nfi\n"
+        },
+        {
+          "machine": "room5",
+          "root": true,
+          "timeout": 20,
+          "script": "set -eu\nif [ ! -f /run/practice-ready ] && ! systemctl is-active --quiet practice-init; then\n umask 077\ncat > /run/practice-init <<'BOOTSTRAP'\nset -euo pipefail\nexport KUBECONFIG=/etc/kubernetes/admin.conf DEBIAN_FRONTEND=noninteractive\nhostnamectl set-hostname cka5774\ngrep -qw cka5774 /etc/hosts || echo '127.0.1.1 cka5774' >> /etc/hosts\nif [ ! -s /etc/kubernetes/admin.conf ]; then\n\napt-get -o Acquire::Retries=3 update -qq\napt-get install -y -qq --no-install-recommends curl ca-certificates gnupg python3-yaml openssl bash-completion\nversion=1.37.4\nmkdir -p /etc/apt/keyrings /etc/containerd\nprintf 'overlay\\nbr_netfilter\\n' >/etc/modules-load.d/lab.conf\nmodprobe overlay\nmodprobe br_netfilter\nprintf 'net.ipv4.ip_forward = 1\\nnet.bridge.bridge-nf-call-iptables = 1\\n' >/etc/sysctl.d/99-lab.conf\nsysctl -p /etc/sysctl.d/99-lab.conf\ncurl -fsSL --retry 3 https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc\nprintf '%s\\n' 'deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu noble stable' >/etc/apt/sources.list.d/docker.list\nrepo=\"https://pkgs.k8s.io/core:/stable:/v${version%.*}/deb/\"\ncurl -fsSL --retry 3 \"${repo}Release.key\" | gpg --batch --yes --dearmor -o /etc/apt/keyrings/orchestration.gpg\necho \"deb [signed-by=/etc/apt/keyrings/orchestration.gpg] $repo /\" >/etc/apt/sources.list.d/orchestration.list\napt-get -o Acquire::Retries=3 -q update\npackage=$(apt-cache madison kubeadm | awk -v pattern=\"$version-\" 'index($3,pattern)==1 { if (!seen++) print $3 }')\ntest -n \"$package\"\napt-get -o Acquire::Retries=3 install -y --no-install-recommends containerd.io kubelet=\"$package\" kubeadm=\"$package\" kubectl=\"$package\" conntrack socat iptables\ncontainerd config default | sed 's/SystemdCgroup = false/SystemdCgroup = true/' >/etc/containerd/config.toml\nsystemctl restart containerd\nsystemctl enable --now kubelet\nkubeadm init --kubernetes-version=v\"$version\" --pod-network-cidr=10.244.0.0/16 --skip-token-print --skip-certificate-key-print >/dev/null\n\nfi\nif ! command -v crictl >/dev/null 2>&1; then\n  crictl_tmp=$(mktemp)\n  curl -fsSL --retry 3 https://github.com/kubernetes-sigs/cri-tools/releases/download/v1.31.1/crictl-v1.31.1-linux-amd64.tar.gz -o \"$crictl_tmp\"\n  echo \"0a03ba6b1e4c253d63627f8d210b2ea07675a8712587e697657b236d06d7d231  $crictl_tmp\" | sha256sum -c -\n  tar -C /usr/local/bin -xzf \"$crictl_tmp\" crictl\n  chmod 755 /usr/local/bin/crictl\n  rm -f \"$crictl_tmp\"\nfi\nprintf '%s\\n' 'runtime-endpoint: unix:///run/containerd/containerd.sock' 'image-endpoint: unix:///run/containerd/containerd.sock' 'timeout: 10' > /etc/crictl.yaml\nprintf 'runtime-endpoint: unix:///run/containerd/containerd.sock\\n' >/etc/crictl.yaml\ninstall -d -o labworker -g labworker -m700 /home/labworker/.kube\ninstall -o labworker -g labworker -m600 /etc/kubernetes/admin.conf /home/labworker/.kube/config\ntmp=$(mktemp)\ntrap 'rm -f \"$tmp\"' EXIT\ncurl -fsSL --retry 3 https://github.com/flannel-io/flannel/releases/download/v0.29.0/kube-flannel.yml -o \"$tmp\"\necho \"7d26cd507c544cadf9efc2f13f48e9820bc2e593cdd0ea3149f3649c50799b5e  $tmp\" | sha256sum -c -\nkubectl apply --dry-run=client -f \"$tmp\" >/dev/null\nkubectl apply -f \"$tmp\" >/dev/null\n\nif kubectl get nodes -o jsonpath='{.items[*].spec.taints[*].key}' | grep -q node-role.kubernetes.io/control-plane; then\n kubectl taint node cka5774 node-role.kubernetes.io/control-plane-\nfi\nkubectl wait --for=condition=Ready node --all --timeout=180s\nkubectl -n kube-system rollout status deployment/coredns --timeout=180s\nkubectl get --raw=/readyz\n\ncrictl pull nginx:1-alpine\ncrictl pull busybox:1\n\ntouch /run/base-ready\n(\nset -euo pipefail\nexport KUBECONFIG=/etc/kubernetes/admin.conf DEBIAN_FRONTEND=noninteractive\ninstall -d -o labworker -g labworker /course/7\n\ncurl -fsSL --retry 3 https://github.com/kubernetes-sigs/metrics-server/releases/download/v0.8.0/components.yaml | sed '/- --secure-port=/a\\        - --kubelet-insecure-tls' | kubectl apply -f -\nkubectl rollout status deploy/metrics-server -n kube-system --timeout=120s\nfor i in {1..30}; do if kubectl top nodes >/dev/null 2>&1; then break; fi; sleep 2; done\nkubectl top pods -A --containers >/dev/null\n\n)\ntouch /run/phase-7\ntouch /run/practice-ready\nBOOTSTRAP\n\n systemd-run --collect --unit=practice-init /bin/bash /run/practice-init\nfi\n"
+        },
+        {
+          "machine": "room1",
+          "root": true,
+          "timeout": 20,
+          "script": "set -eu\nif [ ! -f /run/practice-ready ] && ! systemctl is-active --quiet practice-init; then\n umask 077\ncat > /run/practice-init <<'BOOTSTRAP'\nset -euo pipefail\nexport KUBECONFIG=/etc/kubernetes/admin.conf DEBIAN_FRONTEND=noninteractive\nhostnamectl set-hostname cka9412\ngrep -qw cka9412 /etc/hosts || echo '127.0.1.1 cka9412' >> /etc/hosts\nif [ ! -s /etc/kubernetes/admin.conf ]; then\n\napt-get -o Acquire::Retries=3 update -qq\napt-get install -y -qq --no-install-recommends curl ca-certificates gnupg python3-yaml openssl bash-completion\nversion=1.37.4\nmkdir -p /etc/apt/keyrings /etc/containerd\nprintf 'overlay\\nbr_netfilter\\n' >/etc/modules-load.d/lab.conf\nmodprobe overlay\nmodprobe br_netfilter\nprintf 'net.ipv4.ip_forward = 1\\nnet.bridge.bridge-nf-call-iptables = 1\\n' >/etc/sysctl.d/99-lab.conf\nsysctl -p /etc/sysctl.d/99-lab.conf\ncurl -fsSL --retry 3 https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc\nprintf '%s\\n' 'deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu noble stable' >/etc/apt/sources.list.d/docker.list\nrepo=\"https://pkgs.k8s.io/core:/stable:/v${version%.*}/deb/\"\ncurl -fsSL --retry 3 \"${repo}Release.key\" | gpg --batch --yes --dearmor -o /etc/apt/keyrings/orchestration.gpg\necho \"deb [signed-by=/etc/apt/keyrings/orchestration.gpg] $repo /\" >/etc/apt/sources.list.d/orchestration.list\napt-get -o Acquire::Retries=3 -q update\npackage=$(apt-cache madison kubeadm | awk -v pattern=\"$version-\" 'index($3,pattern)==1 { if (!seen++) print $3 }')\ntest -n \"$package\"\napt-get -o Acquire::Retries=3 install -y --no-install-recommends containerd.io kubelet=\"$package\" kubeadm=\"$package\" kubectl=\"$package\" conntrack socat iptables\ncontainerd config default | sed 's/SystemdCgroup = false/SystemdCgroup = true/' >/etc/containerd/config.toml\nsystemctl restart containerd\nsystemctl enable --now kubelet\nkubeadm init --kubernetes-version=v\"$version\" --pod-network-cidr=10.244.0.0/16 --skip-token-print --skip-certificate-key-print >/dev/null\n\nfi\nif ! command -v crictl >/dev/null 2>&1; then\n  crictl_tmp=$(mktemp)\n  curl -fsSL --retry 3 https://github.com/kubernetes-sigs/cri-tools/releases/download/v1.31.1/crictl-v1.31.1-linux-amd64.tar.gz -o \"$crictl_tmp\"\n  echo \"0a03ba6b1e4c253d63627f8d210b2ea07675a8712587e697657b236d06d7d231  $crictl_tmp\" | sha256sum -c -\n  tar -C /usr/local/bin -xzf \"$crictl_tmp\" crictl\n  chmod 755 /usr/local/bin/crictl\n  rm -f \"$crictl_tmp\"\nfi\nprintf '%s\\n' 'runtime-endpoint: unix:///run/containerd/containerd.sock' 'image-endpoint: unix:///run/containerd/containerd.sock' 'timeout: 10' > /etc/crictl.yaml\nprintf 'runtime-endpoint: unix:///run/containerd/containerd.sock\\n' >/etc/crictl.yaml\ninstall -d -o labworker -g labworker -m700 /home/labworker/.kube\ninstall -o labworker -g labworker -m600 /etc/kubernetes/admin.conf /home/labworker/.kube/config\ntmp=$(mktemp)\ntrap 'rm -f \"$tmp\"' EXIT\ncurl -fsSL --retry 3 https://github.com/flannel-io/flannel/releases/download/v0.29.0/kube-flannel.yml -o \"$tmp\"\necho \"7d26cd507c544cadf9efc2f13f48e9820bc2e593cdd0ea3149f3649c50799b5e  $tmp\" | sha256sum -c -\nkubectl apply --dry-run=client -f \"$tmp\" >/dev/null\nkubectl apply -f \"$tmp\" >/dev/null\n\nif kubectl get nodes -o jsonpath='{.items[*].spec.taints[*].key}' | grep -q node-role.kubernetes.io/control-plane; then\n kubectl taint node cka9412 node-role.kubernetes.io/control-plane-\nfi\nkubectl wait --for=condition=Ready node --all --timeout=180s\nkubectl -n kube-system rollout status deployment/coredns --timeout=180s\nkubectl get --raw=/readyz\n\ncrictl pull nginx:1-alpine\n\ntouch /run/base-ready\ntouch /run/practice-ready\nBOOTSTRAP\n\n systemd-run --collect --unit=practice-init /bin/bash /run/practice-init\nfi\n"
+        },
+        {
+          "machine": "room1",
+          "root": true,
+          "timeout": 110,
+          "script": "set -eu\n\nfor i in {1..95}; do\n if [ -f /run/base-ready ]; then break; fi\n if ! systemctl is-active --quiet practice-init; then test -f /run/base-ready; fi\n sleep 1\ndone\n"
+        },
+        {
+          "machine": "room1",
+          "root": true,
+          "timeout": 110,
+          "script": "set -eu\n\nfor i in {1..95}; do\n if [ -f /run/base-ready ]; then break; fi\n if ! systemctl is-active --quiet practice-init; then test -f /run/base-ready; fi\n sleep 1\ndone\n"
+        },
+        {
+          "machine": "room1",
+          "root": true,
+          "timeout": 110,
+          "script": "set -eu\n\nfor i in {1..95}; do\n if [ -f /run/base-ready ]; then break; fi\n if ! systemctl is-active --quiet practice-init; then test -f /run/base-ready; fi\n sleep 1\ndone\n"
+        },
+        {
+          "machine": "room1",
+          "root": true,
+          "timeout": 110,
+          "script": "set -eu\n\nfor i in {1..95}; do\n if [ -f /run/base-ready ]; then break; fi\n if ! systemctl is-active --quiet practice-init; then test -f /run/base-ready; fi\n sleep 1\ndone\n"
+        },
+        {
+          "machine": "room1",
+          "root": true,
+          "timeout": 110,
+          "script": "set -eu\n\nfor i in {1..95}; do\n if [ -f /run/base-ready ]; then break; fi\n if ! systemctl is-active --quiet practice-init; then test -f /run/base-ready; fi\n sleep 1\ndone\n"
+        },
+        {
+          "machine": "room1",
+          "root": true,
+          "timeout": 110,
+          "script": "set -eu\n\nfor i in {1..95}; do\n if [ -f /run/base-ready ]; then break; fi\n if ! systemctl is-active --quiet practice-init; then test -f /run/base-ready; fi\n sleep 1\ndone\n"
+        },
+        {
+          "machine": "room1",
+          "root": true,
+          "timeout": 110,
+          "script": "set -eu\n\nfor i in {1..95}; do\n if [ -f /run/base-ready ]; then break; fi\n if ! systemctl is-active --quiet practice-init; then test -f /run/base-ready; fi\n sleep 1\ndone\ntest -f /run/base-ready\n"
+        },
+        {
+          "machine": "room1",
+          "root": true,
+          "timeout": 90,
+          "script": "set -euo pipefail\nexport KUBECONFIG=/etc/kubernetes/admin.conf DEBIAN_FRONTEND=noninteractive\ninstall -d -o labworker -g labworker /course/1\n\nif [ ! -s /course/1/kubeconfig ]; then\n tmp=$(mktemp -d)\n trap 'rm -rf \"$tmp\"' EXIT\n for u in account-0027 analyst operator; do\n  openssl req -x509 -newkey rsa:2048 -nodes -days 120 -subj \"/CN=$u\" -keyout \"$tmp/key\" -out \"$tmp/cert\" 2>/dev/null\n  kubectl --kubeconfig=/course/1/kubeconfig config set-credentials \"$u\" --client-certificate=\"$tmp/cert\" --embed-certs\n done\n for pair in east:analyst north:account-0027 south:operator west:analyst; do\n  region=${pair%:*}\n  kubectl --kubeconfig=/course/1/kubeconfig config set-cluster \"$region\" --server=\"https://$region.invalid\"\n  kubectl --kubeconfig=/course/1/kubeconfig config set-context \"audit-$region\" --user=\"${pair#*:}\" --cluster=\"$region\"\n done\n kubectl --kubeconfig=/course/1/kubeconfig config use-context audit-south\nfi\nchown labworker:labworker /course/1/kubeconfig\n"
+        }
+      ],
+      "checks": [
+        {
+          "machine": "room1",
+          "script": "python3 -B - <<'PYTEST'\n\nimport sys,re,json,os,subprocess,shlex,base64,hashlib,datetime,yaml\nfrom pathlib import Path\nfrom decimal import Decimal\ndef read(f):\n path=Path(f)\n assert path.is_file() and path.stat().st_size<5000000\n return path.read_text().strip()\ndef names(f):\n return sorted(x.strip() for x in read(f).splitlines() if x.strip())\ntry:\n    d=yaml.safe_load(read('/course/1/kubeconfig'))\n\n    assert names('/course/1/contexts')==sorted(x['name'] for x in d['contexts'])\nexcept (AssertionError,KeyError,IndexError,ValueError,TypeError,AttributeError,yaml.YAMLError,FileNotFoundError):\n    raise SystemExit(1)\nexcept Exception:\n    raise SystemExit(2)\nPYTEST\n",
+          "timeout": 18,
+          "root": false,
+          "label": "Context inventory",
+          "note_fail": "List each context once on its own line.",
+          "note_unknown": "Could not verify context inventory."
+        },
+        {
+          "machine": "room1",
+          "script": "python3 -B - <<'PYTEST'\n\nimport sys,re,json,os,subprocess,shlex,base64,hashlib,datetime,yaml\nfrom pathlib import Path\nfrom decimal import Decimal\ndef read(f):\n path=Path(f)\n assert path.is_file() and path.stat().st_size<5000000\n return path.read_text().strip()\ntry:\n    d=yaml.safe_load(read('/course/1/kubeconfig'))\n\n    assert read('/course/1/current-context')==d['current-context']\nexcept (AssertionError,KeyError,IndexError,ValueError,TypeError,AttributeError,yaml.YAMLError,FileNotFoundError):\n    raise SystemExit(1)\nexcept Exception:\n    raise SystemExit(2)\nPYTEST\n",
+          "timeout": 18,
+          "root": false,
+          "label": "Active context",
+          "note_fail": "The recorded name differs from the selected context.",
+          "note_unknown": "Could not verify active context."
+        },
+        {
+          "machine": "room1",
+          "script": "python3 -B - <<'PYTEST'\n\nimport sys,re,json,os,subprocess,shlex,base64,hashlib,datetime,yaml\nfrom pathlib import Path\nfrom decimal import Decimal\ndef read(f):\n path=Path(f)\n assert path.is_file() and path.stat().st_size<5000000\n return path.read_text().strip()\ntry:\n    d=yaml.safe_load(read('/course/1/kubeconfig'))\n\n    expected=next(x['user'] for x in d['users'] if x['name']=='account-0027')\n    assert read('/course/1/cert')==base64.b64decode(expected['client-certificate-data']).decode().strip()\nexcept (AssertionError,KeyError,IndexError,ValueError,TypeError,AttributeError,yaml.YAMLError,FileNotFoundError):\n    raise SystemExit(1)\nexcept Exception:\n    raise SystemExit(2)\nPYTEST\n",
+          "timeout": 18,
+          "root": false,
+          "label": "Client certificate",
+          "note_fail": "Check the user and certificate encoding.",
+          "note_unknown": "Could not verify client certificate."
+        }
+      ]
+    },
+    "A02": {
+      "setup": [
+        {
+          "machine": "room2",
+          "root": true,
+          "timeout": 110,
+          "script": "set -eu\n\nfor i in {1..95}; do\n if [ -f /run/base-ready ]; then break; fi\n if ! systemctl is-active --quiet practice-init; then test -f /run/base-ready; fi\n sleep 1\ndone\n"
+        },
+        {
+          "machine": "room2",
+          "root": true,
+          "timeout": 110,
+          "script": "set -eu\n\nfor i in {1..95}; do\n if [ -f /run/base-ready ]; then break; fi\n if ! systemctl is-active --quiet practice-init; then test -f /run/base-ready; fi\n sleep 1\ndone\n"
+        },
+        {
+          "machine": "room2",
+          "root": true,
+          "timeout": 110,
+          "script": "set -eu\n\nfor i in {1..95}; do\n if [ -f /run/base-ready ]; then break; fi\n if ! systemctl is-active --quiet practice-init; then test -f /run/base-ready; fi\n sleep 1\ndone\n"
+        },
+        {
+          "machine": "room2",
+          "root": true,
+          "timeout": 110,
+          "script": "set -eu\n\nfor i in {1..95}; do\n if [ -f /run/base-ready ]; then break; fi\n if ! systemctl is-active --quiet practice-init; then test -f /run/base-ready; fi\n sleep 1\ndone\n"
+        },
+        {
+          "machine": "room2",
+          "root": true,
+          "timeout": 110,
+          "script": "set -eu\n\nfor i in {1..95}; do\n if [ -f /run/base-ready ]; then break; fi\n if ! systemctl is-active --quiet practice-init; then test -f /run/base-ready; fi\n sleep 1\ndone\n"
+        },
+        {
+          "machine": "room2",
+          "root": true,
+          "timeout": 110,
+          "script": "set -eu\n\nfor i in {1..95}; do\n if [ -f /run/base-ready ]; then break; fi\n if ! systemctl is-active --quiet practice-init; then test -f /run/base-ready; fi\n sleep 1\ndone\n"
+        },
+        {
+          "machine": "room2",
+          "root": true,
+          "timeout": 110,
+          "script": "set -eu\n\nfor i in {1..95}; do\n if [ -f /run/base-ready ]; then break; fi\n if ! systemctl is-active --quiet practice-init; then test -f /run/base-ready; fi\n sleep 1\ndone\n"
+        },
+        {
+          "machine": "room2",
+          "root": true,
+          "timeout": 110,
+          "script": "set -eu\n\nfor i in {1..95}; do\n if [ -f /run/base-ready ]; then break; fi\n if ! systemctl is-active --quiet practice-init; then test -f /run/base-ready; fi\n sleep 1\ndone\ntest -f /run/base-ready\n"
+        },
+        {
+          "machine": "room2",
+          "root": true,
+          "timeout": 110,
+          "script": "set -eu\n\nfor i in {1..95}; do\n if [ -f /run/phase-2 ]; then break; fi\n if ! systemctl is-active --quiet practice-init; then test -f /run/phase-2; fi\n sleep 1\ndone\n"
+        },
+        {
+          "machine": "room2",
+          "root": true,
+          "timeout": 110,
+          "script": "set -eu\n\nfor i in {1..95}; do\n if [ -f /run/phase-2 ]; then break; fi\n if ! systemctl is-active --quiet practice-init; then test -f /run/phase-2; fi\n sleep 1\ndone\n"
+        },
+        {
+          "machine": "room2",
+          "root": true,
+          "timeout": 110,
+          "script": "set -eu\n\nfor i in {1..95}; do\n if [ -f /run/phase-2 ]; then break; fi\n if ! systemctl is-active --quiet practice-init; then test -f /run/phase-2; fi\n sleep 1\ndone\ntest -f /run/phase-2\n"
+        }
+      ],
+      "checks": [
+        {
+          "machine": "room2",
+          "script": "python3 -B - <<'PYTEST'\n\nimport sys,re,json,os,subprocess,shlex,base64,hashlib,datetime,yaml\nfrom pathlib import Path\nfrom decimal import Decimal\ndef run(*args):\n r=subprocess.run(args,capture_output=True,text=True,timeout=7)\n if r.returncode: raise RuntimeError()\n return r.stdout\ndef get(kind,ns='',name=''):\n args=['kubectl','--request-timeout=5s','get',kind,'-o','json','--ignore-not-found']\n if ns:args+=['-n',ns]\n if name:args.append(name)\n return json.loads(run(*args) or '{}')\ntry:\n\n\n    assert get('namespace','','cert-manager')\n    ls=json.loads(run('helm','list','-n','cert-manager','-o','json'))\n    assert any(x['name']=='cert-manager' and x['status']=='deployed' and x['chart'].startswith('cert-manager-') for x in ls)\nexcept (AssertionError,KeyError,IndexError,ValueError,TypeError,AttributeError,yaml.YAMLError,FileNotFoundError):\n    raise SystemExit(1)\nexcept Exception:\n    raise SystemExit(2)\nPYTEST\n",
+          "timeout": 18,
+          "root": false,
+          "label": "Helm release",
+          "note_fail": "Check the release name, namespace, chart and installation status.",
+          "note_unknown": "Could not verify helm release."
+        },
+        {
+          "machine": "room2",
+          "script": "python3 -B - <<'PYTEST'\n\nimport sys,re,json,os,subprocess,shlex,base64,hashlib,datetime,yaml\nfrom pathlib import Path\nfrom decimal import Decimal\ndef run(*args):\n r=subprocess.run(args,capture_output=True,text=True,timeout=7)\n if r.returncode: raise RuntimeError()\n return r.stdout\ndef get(kind,ns='',name=''):\n args=['kubectl','--request-timeout=5s','get',kind,'-o','json','--ignore-not-found']\n if ns:args+=['-n',ns]\n if name:args.append(name)\n return json.loads(run(*args) or '{}')\ntry:\n\n\n    assert get('crd','','clusterissuers.cert-manager.io')\n    v=json.loads(run('helm','get','values','cert-manager','-n','cert-manager','-o','json'))\n    assert v.get('crds',{}).get('enabled') is True\nexcept (AssertionError,KeyError,IndexError,ValueError,TypeError,AttributeError,yaml.YAMLError,FileNotFoundError):\n    raise SystemExit(1)\nexcept Exception:\n    raise SystemExit(2)\nPYTEST\n",
+          "timeout": 18,
+          "root": false,
+          "label": "Certificate resource definitions",
+          "note_fail": "Enable the chart option and verify that the issuer API is established.",
+          "note_unknown": "Could not verify certificate resource definitions."
+        },
+        {
+          "machine": "room2",
+          "script": "python3 -B - <<'PYTEST'\n\nimport sys,re,json,os,subprocess,shlex,base64,hashlib,datetime,yaml\nfrom pathlib import Path\nfrom decimal import Decimal\ndef read(f):\n path=Path(f)\n assert path.is_file() and path.stat().st_size<5000000\n return path.read_text().strip()\ntry:\n    def valid(d):\n     return d['kind']=='ClusterIssuer' and d['metadata']['name']=='lab-root' and d['spec']['selfSigned']['crlDistributionPoints:'.rstrip(':')]==[\"http://example.com/crl\"]\n\n    assert valid(yaml.safe_load(read('/course/2/cluster-issuer.yaml')))\nexcept (AssertionError,KeyError,IndexError,ValueError,TypeError,AttributeError,yaml.YAMLError,FileNotFoundError):\n    raise SystemExit(1)\nexcept Exception:\n    raise SystemExit(2)\nPYTEST\n",
+          "timeout": 18,
+          "root": false,
+          "label": "Issuer manifest",
+          "note_fail": "Review the nesting and list in the supplied file.",
+          "note_unknown": "Could not verify issuer manifest."
+        },
+        {
+          "machine": "room2",
+          "script": "python3 -B - <<'PYTEST'\n\nimport sys,re,json,os,subprocess,shlex,base64,hashlib,datetime,yaml\nfrom pathlib import Path\nfrom decimal import Decimal\ndef run(*args):\n r=subprocess.run(args,capture_output=True,text=True,timeout=7)\n if r.returncode: raise RuntimeError()\n return r.stdout\ndef get(kind,ns='',name=''):\n args=['kubectl','--request-timeout=5s','get',kind,'-o','json','--ignore-not-found']\n if ns:args+=['-n',ns]\n if name:args.append(name)\n return json.loads(run(*args) or '{}')\ntry:\n    def valid(d):\n     return d['kind']=='ClusterIssuer' and d['metadata']['name']=='lab-root' and d['spec']['selfSigned']['crlDistributionPoints:'.rstrip(':')]==[\"http://example.com/crl\"]\n\n    if not get('crd','','clusterissuers.cert-manager.io'):raise AssertionError()\n    assert valid(get('clusterissuers.cert-manager.io','','lab-root'))\nexcept (AssertionError,KeyError,IndexError,ValueError,TypeError,AttributeError,yaml.YAMLError,FileNotFoundError):\n    raise SystemExit(1)\nexcept Exception:\n    raise SystemExit(2)\nPYTEST\n",
+          "timeout": 18,
+          "root": false,
+          "label": "Installed issuer",
+          "note_fail": "The requested issuer configuration is missing from the cluster.",
+          "note_unknown": "Could not verify installed issuer."
+        }
+      ]
+    },
+    "A03": {
+      "setup": [
+        {
+          "machine": "room3",
+          "root": true,
+          "timeout": 110,
+          "script": "set -eu\n\nfor i in {1..95}; do\n if [ -f /run/base-ready ]; then break; fi\n if ! systemctl is-active --quiet practice-init; then test -f /run/base-ready; fi\n sleep 1\ndone\n"
+        },
+        {
+          "machine": "room3",
+          "root": true,
+          "timeout": 110,
+          "script": "set -eu\n\nfor i in {1..95}; do\n if [ -f /run/base-ready ]; then break; fi\n if ! systemctl is-active --quiet practice-init; then test -f /run/base-ready; fi\n sleep 1\ndone\n"
+        },
+        {
+          "machine": "room3",
+          "root": true,
+          "timeout": 110,
+          "script": "set -eu\n\nfor i in {1..95}; do\n if [ -f /run/base-ready ]; then break; fi\n if ! systemctl is-active --quiet practice-init; then test -f /run/base-ready; fi\n sleep 1\ndone\n"
+        },
+        {
+          "machine": "room3",
+          "root": true,
+          "timeout": 110,
+          "script": "set -eu\n\nfor i in {1..95}; do\n if [ -f /run/base-ready ]; then break; fi\n if ! systemctl is-active --quiet practice-init; then test -f /run/base-ready; fi\n sleep 1\ndone\n"
+        },
+        {
+          "machine": "room3",
+          "root": true,
+          "timeout": 110,
+          "script": "set -eu\n\nfor i in {1..95}; do\n if [ -f /run/base-ready ]; then break; fi\n if ! systemctl is-active --quiet practice-init; then test -f /run/base-ready; fi\n sleep 1\ndone\n"
+        },
+        {
+          "machine": "room3",
+          "root": true,
+          "timeout": 110,
+          "script": "set -eu\n\nfor i in {1..95}; do\n if [ -f /run/base-ready ]; then break; fi\n if ! systemctl is-active --quiet practice-init; then test -f /run/base-ready; fi\n sleep 1\ndone\n"
+        },
+        {
+          "machine": "room3",
+          "root": true,
+          "timeout": 110,
+          "script": "set -eu\n\nfor i in {1..95}; do\n if [ -f /run/base-ready ]; then break; fi\n if ! systemctl is-active --quiet practice-init; then test -f /run/base-ready; fi\n sleep 1\ndone\ntest -f /run/base-ready\n"
+        },
+        {
+          "machine": "room3",
+          "root": true,
+          "timeout": 100,
+          "script": "set -euo pipefail\nexport KUBECONFIG=/etc/kubernetes/admin.conf DEBIAN_FRONTEND=noninteractive\nkubectl apply -f - <<'OBJECTS'\n{\"apiVersion\":\"v1\",\"kind\":\"Namespace\",\"metadata\":{\"name\":\"project-h800\"}}\nOBJECTS\nkubectl apply -f - <<'OBJECTS'\n{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"metadata\":{\"name\":\"o3db\",\"namespace\":\"project-h800\"},\"spec\":{\"replicas\":2,\"selector\":{\"matchLabels\":{\"app\":\"o3db\"}},\"template\":{\"metadata\":{\"labels\":{\"app\":\"o3db\"}},\"spec\":{\"containers\":[{\"name\":\"main\",\"image\":\"nginx:1-alpine\",\"resources\":{\"requests\":{\"cpu\":\"10m\"}}}]}}}}\nOBJECTS\n\nkubectl -n project-h800 rollout status deploy/o3db --timeout=75s\n"
+        }
+      ],
+      "checks": [
+        {
+          "machine": "room3",
+          "script": "python3 -B - <<'PYTEST'\n\nimport sys,re,json,os,subprocess,shlex,base64,hashlib,datetime,yaml\nfrom pathlib import Path\nfrom decimal import Decimal\ndef run(*args):\n r=subprocess.run(args,capture_output=True,text=True,timeout=7)\n if r.returncode: raise RuntimeError()\n return r.stdout\ndef get(kind,ns='',name=''):\n args=['kubectl','--request-timeout=5s','get',kind,'-o','json','--ignore-not-found']\n if ns:args+=['-n',ns]\n if name:args.append(name)\n return json.loads(run(*args) or '{}')\ntry:\n    d=get('deployment','project-h800','o3db')\n\n    assert d['spec']['replicas']==1\nexcept (AssertionError,KeyError,IndexError,ValueError,TypeError,AttributeError,yaml.YAMLError,FileNotFoundError):\n    raise SystemExit(1)\nexcept Exception:\n    raise SystemExit(2)\nPYTEST\n",
+          "timeout": 18,
+          "root": false,
+          "label": "Replica count",
+          "note_fail": "Check the desired size of the owning workload.",
+          "note_unknown": "Could not verify replica count."
+        },
+        {
+          "machine": "room3",
+          "script": "python3 -B - <<'PYTEST'\n\nimport sys,re,json,os,subprocess,shlex,base64,hashlib,datetime,yaml\nfrom pathlib import Path\nfrom decimal import Decimal\ndef run(*args):\n r=subprocess.run(args,capture_output=True,text=True,timeout=7)\n if r.returncode: raise RuntimeError()\n return r.stdout\ndef get(kind,ns='',name=''):\n args=['kubectl','--request-timeout=5s','get',kind,'-o','json','--ignore-not-found']\n if ns:args+=['-n',ns]\n if name:args.append(name)\n return json.loads(run(*args) or '{}')\ndef ready(x):\n return any(c['type']=='Ready' and c['status']=='True' for c in x.get('status',{}).get('conditions',[]))\n\ntry:\n    d=get('deployment','project-h800','o3db')\n\n    ps=[x for x in get('pods','project-h800')['items'] if x['metadata']['name'].startswith('o3db-*'[:-1]) and not x['metadata'].get('deletionTimestamp')]\n    assert len(ps)==1 and ready(ps[0]) and d['status']['readyReplicas']==1\nexcept (AssertionError,KeyError,IndexError,ValueError,TypeError,AttributeError,yaml.YAMLError,FileNotFoundError):\n    raise SystemExit(1)\nexcept Exception:\n    raise SystemExit(2)\nPYTEST\n",
+          "timeout": 18,
+          "root": false,
+          "label": "Running replicas",
+          "note_fail": "Check how many matching pods remain ready.",
+          "note_unknown": "Could not verify running replicas."
+        }
+      ]
+    },
+    "A04": {
+      "setup": [
+        {
+          "machine": "room4",
+          "root": true,
+          "timeout": 110,
+          "script": "set -eu\n\nfor i in {1..95}; do\n if [ -f /run/base-ready ]; then break; fi\n if ! systemctl is-active --quiet practice-init; then test -f /run/base-ready; fi\n sleep 1\ndone\n"
+        },
+        {
+          "machine": "room4",
+          "root": true,
+          "timeout": 110,
+          "script": "set -eu\n\nfor i in {1..95}; do\n if [ -f /run/base-ready ]; then break; fi\n if ! systemctl is-active --quiet practice-init; then test -f /run/base-ready; fi\n sleep 1\ndone\n"
+        },
+        {
+          "machine": "room4",
+          "root": true,
+          "timeout": 110,
+          "script": "set -eu\n\nfor i in {1..95}; do\n if [ -f /run/base-ready ]; then break; fi\n if ! systemctl is-active --quiet practice-init; then test -f /run/base-ready; fi\n sleep 1\ndone\n"
+        },
+        {
+          "machine": "room4",
+          "root": true,
+          "timeout": 110,
+          "script": "set -eu\n\nfor i in {1..95}; do\n if [ -f /run/base-ready ]; then break; fi\n if ! systemctl is-active --quiet practice-init; then test -f /run/base-ready; fi\n sleep 1\ndone\n"
+        },
+        {
+          "machine": "room4",
+          "root": true,
+          "timeout": 110,
+          "script": "set -eu\n\nfor i in {1..95}; do\n if [ -f /run/base-ready ]; then break; fi\n if ! systemctl is-active --quiet practice-init; then test -f /run/base-ready; fi\n sleep 1\ndone\n"
+        },
+        {
+          "machine": "room4",
+          "root": true,
+          "timeout": 110,
+          "script": "set -eu\n\nfor i in {1..95}; do\n if [ -f /run/base-ready ]; then break; fi\n if ! systemctl is-active --quiet practice-init; then test -f /run/base-ready; fi\n sleep 1\ndone\n"
+        },
+        {
+          "machine": "room4",
+          "root": true,
+          "timeout": 110,
+          "script": "set -eu\n\nfor i in {1..95}; do\n if [ -f /run/base-ready ]; then break; fi\n if ! systemctl is-active --quiet practice-init; then test -f /run/base-ready; fi\n sleep 1\ndone\ntest -f /run/base-ready\n"
+        },
+        {
+          "machine": "room4",
+          "root": true,
+          "timeout": 120,
+          "script": "set -euo pipefail\nexport KUBECONFIG=/etc/kubernetes/admin.conf DEBIAN_FRONTEND=noninteractive\ninstall -d -o labworker -g labworker /course/4\nkubectl apply -f - <<'OBJECTS'\n{\"apiVersion\":\"v1\",\"kind\":\"Namespace\",\"metadata\":{\"name\":\"project-c13\"}}\nOBJECTS\nkubectl apply -f - <<'OBJECTS'\n{\"apiVersion\":\"v1\",\"kind\":\"Pod\",\"metadata\":{\"name\":\"batch-east\",\"namespace\":\"project-c13\",\"labels\":{\"app\":\"batch\"}},\"spec\":{\"containers\":[{\"name\":\"main\",\"image\":\"nginx:1-alpine\"}]}}\n---\n{\"apiVersion\":\"v1\",\"kind\":\"Pod\",\"metadata\":{\"name\":\"batch-west\",\"namespace\":\"project-c13\",\"labels\":{\"app\":\"batch\"}},\"spec\":{\"containers\":[{\"name\":\"main\",\"image\":\"nginx:1-alpine\",\"resources\":{\"requests\":{\"cpu\":\"5m\",\"memory\":\"8Mi\"},\"limits\":{\"cpu\":\"50m\",\"memory\":\"32Mi\"}}}]}}\n---\n{\"apiVersion\":\"v1\",\"kind\":\"Pod\",\"metadata\":{\"name\":\"batch-north\",\"namespace\":\"project-c13\",\"labels\":{\"app\":\"batch\"}},\"spec\":{\"containers\":[{\"name\":\"main\",\"image\":\"nginx:1-alpine\",\"resources\":{\"requests\":{\"cpu\":\"30m\",\"memory\":\"64Mi\"},\"limits\":{\"cpu\":\"30m\",\"memory\":\"64Mi\"}}}]}}\n---\n{\"apiVersion\":\"v1\",\"kind\":\"Pod\",\"metadata\":{\"name\":\"batch-south\",\"namespace\":\"project-c13\",\"labels\":{\"app\":\"batch\"}},\"spec\":{\"containers\":[{\"name\":\"main\",\"image\":\"nginx:1-alpine\"}]}}\n---\n{\"apiVersion\":\"v1\",\"kind\":\"Pod\",\"metadata\":{\"name\":\"batch-central\",\"namespace\":\"project-c13\",\"labels\":{\"app\":\"batch\"}},\"spec\":{\"containers\":[{\"name\":\"main\",\"image\":\"nginx:1-alpine\",\"resources\":{\"requests\":{\"cpu\":\"10m\",\"memory\":\"8Mi\"},\"limits\":{\"cpu\":\"40m\",\"memory\":\"32Mi\"}}}]}}\nOBJECTS\nkubectl -n project-c13 wait --for=condition=Ready pod --all --timeout=90s\n"
+        }
+      ],
+      "checks": [
+        {
+          "machine": "room4",
+          "script": "python3 -B - <<'PYTEST'\n\nimport sys,re,json,os,subprocess,shlex,base64,hashlib,datetime,yaml\nfrom pathlib import Path\nfrom decimal import Decimal\ndef run(*args):\n r=subprocess.run(args,capture_output=True,text=True,timeout=7)\n if r.returncode: raise RuntimeError()\n return r.stdout\ndef get(kind,ns='',name=''):\n args=['kubectl','--request-timeout=5s','get',kind,'-o','json','--ignore-not-found']\n if ns:args+=['-n',ns]\n if name:args.append(name)\n return json.loads(run(*args) or '{}')\ndef read(f):\n path=Path(f)\n assert path.is_file() and path.stat().st_size<5000000\n return path.read_text().strip()\ntry:\n\n\n    pods=get('pods','project-c13')['items']\n    expected={p['metadata']['name'] for p in pods if p['status']['qosClass']=='BestEffort'}\n    assert expected and set(re.split(r'[,\\s]+',read('/course/4/pods-terminated-first.txt')))==expected\nexcept (AssertionError,KeyError,IndexError,ValueError,TypeError,AttributeError,yaml.YAMLError,FileNotFoundError):\n    raise SystemExit(1)\nexcept Exception:\n    raise SystemExit(2)\nPYTEST\n",
+          "timeout": 18,
+          "root": false,
+          "label": "Eviction candidates",
+          "note_fail": "Check the resource requests and limits for all pods in scope.",
+          "note_unknown": "Could not verify eviction candidates."
+        }
+      ]
+    },
+    "A05": {
+      "setup": [
+        {
+          "machine": "room5",
+          "root": true,
+          "timeout": 110,
+          "script": "set -eu\n\nfor i in {1..95}; do\n if [ -f /run/base-ready ]; then break; fi\n if ! systemctl is-active --quiet practice-init; then test -f /run/base-ready; fi\n sleep 1\ndone\n"
+        },
+        {
+          "machine": "room5",
+          "root": true,
+          "timeout": 110,
+          "script": "set -eu\n\nfor i in {1..95}; do\n if [ -f /run/base-ready ]; then break; fi\n if ! systemctl is-active --quiet practice-init; then test -f /run/base-ready; fi\n sleep 1\ndone\n"
+        },
+        {
+          "machine": "room5",
+          "root": true,
+          "timeout": 110,
+          "script": "set -eu\n\nfor i in {1..95}; do\n if [ -f /run/base-ready ]; then break; fi\n if ! systemctl is-active --quiet practice-init; then test -f /run/base-ready; fi\n sleep 1\ndone\n"
+        },
+        {
+          "machine": "room5",
+          "root": true,
+          "timeout": 110,
+          "script": "set -eu\n\nfor i in {1..95}; do\n if [ -f /run/base-ready ]; then break; fi\n if ! systemctl is-active --quiet practice-init; then test -f /run/base-ready; fi\n sleep 1\ndone\n"
+        },
+        {
+          "machine": "room5",
+          "root": true,
+          "timeout": 110,
+          "script": "set -eu\n\nfor i in {1..95}; do\n if [ -f /run/base-ready ]; then break; fi\n if ! systemctl is-active --quiet practice-init; then test -f /run/base-ready; fi\n sleep 1\ndone\n"
+        },
+        {
+          "machine": "room5",
+          "root": true,
+          "timeout": 110,
+          "script": "set -eu\n\nfor i in {1..95}; do\n if [ -f /run/base-ready ]; then break; fi\n if ! systemctl is-active --quiet practice-init; then test -f /run/base-ready; fi\n sleep 1\ndone\n"
+        },
+        {
+          "machine": "room5",
+          "root": true,
+          "timeout": 110,
+          "script": "set -eu\n\nfor i in {1..95}; do\n if [ -f /run/base-ready ]; then break; fi\n if ! systemctl is-active --quiet practice-init; then test -f /run/base-ready; fi\n sleep 1\ndone\ntest -f /run/base-ready\n"
+        },
+        {
+          "machine": "room5",
+          "root": true,
+          "timeout": 90,
+          "script": "set -euo pipefail\nexport KUBECONFIG=/etc/kubernetes/admin.conf DEBIAN_FRONTEND=noninteractive\ninstall -d -o labworker -g labworker /course/5\nkubectl apply -f - <<'OBJECTS'\n{\"apiVersion\":\"v1\",\"kind\":\"Namespace\",\"metadata\":{\"name\":\"api-gateway-staging\"}}\n---\n{\"apiVersion\":\"v1\",\"kind\":\"Namespace\",\"metadata\":{\"name\":\"api-gateway-prod\"}}\nOBJECTS\n\nmkdir -p /course/5/api-gateway/{base,staging,prod}\ncd /course/5/api-gateway\ncat > base/kustomization.yaml <<'CONTENT'\nresources:\n- workload.yaml\n- settings.yaml\nCONTENT\ncat > base/workload.yaml <<'CONTENT'\n{\n  \"apiVersion\": \"apps/v1\",\n  \"kind\": \"Deployment\",\n  \"metadata\": {\n    \"name\": \"api-gateway\"\n  },\n  \"spec\": {\n    \"replicas\": 1,\n    \"selector\": {\n      \"matchLabels\": {\n        \"app\": \"api-gateway\"\n      }\n    },\n    \"template\": {\n      \"metadata\": {\n        \"labels\": {\n          \"app\": \"api-gateway\"\n        }\n      },\n      \"spec\": {\n        \"containers\": [\n          {\n            \"name\": \"main\",\n            \"image\": \"nginx:1-alpine\",\n            \"resources\": {\n              \"requests\": {\n                \"cpu\": \"10m\"\n              }\n            }\n          }\n        ]\n      }\n    }\n  }\n}\nCONTENT\ncat > base/settings.yaml <<'CONTENT'\n{\"kind\":\"ConfigMap\",\"apiVersion\":\"v1\",\"metadata\":{\"name\":\"horizontal-scaling-config\"},\"data\":{\"enabled\":\"true\"}}\nCONTENT\ncat > staging/kustomization.yaml <<'CONTENT'\nnamespace: api-gateway-staging\nresources:\n- ../base\nCONTENT\ncat > prod/kustomization.yaml <<'CONTENT'\nnamespace: api-gateway-prod\nresources:\n- ../base\nCONTENT\n\npython3 -c 'import json,yaml\nfor p in [\"base/workload.yaml\",\"base/settings.yaml\"]:\n d=json.load(open(p)); yaml.safe_dump(d,open(p,\"w\"),sort_keys=False)'\nchown -R labworker:labworker /course/5/api-gateway\nfor e in staging prod; do kubectl apply -k \"$e\"; done\n"
+        }
+      ],
+      "checks": [
+        {
+          "machine": "room5",
+          "script": "python3 -B - <<'PYTEST'\n\nimport sys,re,json,os,subprocess,shlex,base64,hashlib,datetime,yaml\nfrom pathlib import Path\nfrom decimal import Decimal\ndef run(*args):\n r=subprocess.run(args,capture_output=True,text=True,timeout=7)\n if r.returncode: raise RuntimeError()\n return r.stdout\ndef get(kind,ns='',name=''):\n args=['kubectl','--request-timeout=5s','get',kind,'-o','json','--ignore-not-found']\n if ns:args+=['-n',ns]\n if name:args.append(name)\n return json.loads(run(*args) or '{}')\ntry:\n    def render(env):\n     return [x for x in yaml.safe_load_all(run('kubectl','kustomize','/course/5/api-gateway/'+env)) if x]\n\n    for env,ns in [('prod','api-gateway-prod'),('staging','api-gateway-staging')]:\n     assert not any(x['kind']=='ConfigMap' and x['metadata']['name']=='horizontal-scaling-config' for x in render(env))\n     assert not get('configmap',ns,'horizontal-scaling-config')\nexcept (AssertionError,KeyError,IndexError,ValueError,TypeError,AttributeError,yaml.YAMLError,FileNotFoundError):\n    raise SystemExit(1)\nexcept Exception:\n    raise SystemExit(2)\nPYTEST\n",
+          "timeout": 18,
+          "root": false,
+          "label": "Autoscaler settings removal",
+          "note_fail": "Check both rendered overlays and both live namespaces for the old ConfigMap.",
+          "note_unknown": "Could not verify autoscaler settings removal."
+        },
+        {
+          "machine": "room5",
+          "script": "python3 -B - <<'PYTEST'\n\nimport sys,re,json,os,subprocess,shlex,base64,hashlib,datetime,yaml\nfrom pathlib import Path\nfrom decimal import Decimal\ndef run(*args):\n r=subprocess.run(args,capture_output=True,text=True,timeout=7)\n if r.returncode: raise RuntimeError()\n return r.stdout\ndef get(kind,ns='',name=''):\n args=['kubectl','--request-timeout=5s','get',kind,'-o','json','--ignore-not-found']\n if ns:args+=['-n',ns]\n if name:args.append(name)\n return json.loads(run(*args) or '{}')\ntry:\n    def render(env):\n     return [x for x in yaml.safe_load_all(run('kubectl','kustomize','/course/5/api-gateway/'+env)) if x]\n    def correct(d,ns,maximum):\n     s=d['spec']; ref=s['scaleTargetRef']\n     if not (d['metadata']['name']=='api-gateway' and d['metadata'].get('namespace',ns)==ns and ref['kind']=='Deployment' and ref['name']=='api-gateway' and s.get('minReplicas',1)==2 and s['maxReplicas']==maximum):return False\n     if d['apiVersion']=='autoscaling/v1':return s['targetCPUUtilizationPercentage']==int('50%'[:-1])\n     return any(m.get('type')=='Resource' and m['resource']['name']=='cpu' and m['resource']['target'].get('type')=='Utilization' and m['resource']['target']['averageUtilization']==int('50%'[:-1]) for m in s['metrics'])\n\n    docs=render('staging')\n    assert any(x['kind']=='Deployment' and x['metadata']['name']=='api-gateway' for x in docs)\n    assert any(x['kind']=='HorizontalPodAutoscaler' and x['metadata'].get('namespace')=='api-gateway-staging' and correct(x,'api-gateway-staging',4) for x in docs)\nexcept (AssertionError,KeyError,IndexError,ValueError,TypeError,AttributeError,yaml.YAMLError,FileNotFoundError):\n    raise SystemExit(1)\nexcept Exception:\n    raise SystemExit(2)\nPYTEST\n",
+          "timeout": 18,
+          "root": false,
+          "label": "Staging overlay",
+          "note_fail": "Review the scaling target, limits and CPU metric in the rendered resources.",
+          "note_unknown": "Could not verify staging overlay."
+        },
+        {
+          "machine": "room5",
+          "script": "python3 -B - <<'PYTEST'\n\nimport sys,re,json,os,subprocess,shlex,base64,hashlib,datetime,yaml\nfrom pathlib import Path\nfrom decimal import Decimal\ndef run(*args):\n r=subprocess.run(args,capture_output=True,text=True,timeout=7)\n if r.returncode: raise RuntimeError()\n return r.stdout\ndef get(kind,ns='',name=''):\n args=['kubectl','--request-timeout=5s','get',kind,'-o','json','--ignore-not-found']\n if ns:args+=['-n',ns]\n if name:args.append(name)\n return json.loads(run(*args) or '{}')\ntry:\n    def correct(d,ns,maximum):\n     s=d['spec']; ref=s['scaleTargetRef']\n     if not (d['metadata']['name']=='api-gateway' and d['metadata'].get('namespace',ns)==ns and ref['kind']=='Deployment' and ref['name']=='api-gateway' and s.get('minReplicas',1)==2 and s['maxReplicas']==maximum):return False\n     if d['apiVersion']=='autoscaling/v1':return s['targetCPUUtilizationPercentage']==int('50%'[:-1])\n     return any(m.get('type')=='Resource' and m['resource']['name']=='cpu' and m['resource']['target'].get('type')=='Utilization' and m['resource']['target']['averageUtilization']==int('50%'[:-1]) for m in s['metrics'])\n\n    assert correct(get('hpa','api-gateway-staging','api-gateway'),'api-gateway-staging',4) and get('deployment','api-gateway-staging','api-gateway')\nexcept (AssertionError,KeyError,IndexError,ValueError,TypeError,AttributeError,yaml.YAMLError,FileNotFoundError):\n    raise SystemExit(1)\nexcept Exception:\n    raise SystemExit(2)\nPYTEST\n",
+          "timeout": 18,
+          "root": false,
+          "label": "Staging autoscaler",
+          "note_fail": "Check the deployed autoscaler and its target.",
+          "note_unknown": "Could not verify staging autoscaler."
+        },
+        {
+          "machine": "room5",
+          "script": "python3 -B - <<'PYTEST'\n\nimport sys,re,json,os,subprocess,shlex,base64,hashlib,datetime,yaml\nfrom pathlib import Path\nfrom decimal import Decimal\ndef run(*args):\n r=subprocess.run(args,capture_output=True,text=True,timeout=7)\n if r.returncode: raise RuntimeError()\n return r.stdout\ndef get(kind,ns='',name=''):\n args=['kubectl','--request-timeout=5s','get',kind,'-o','json','--ignore-not-found']\n if ns:args+=['-n',ns]\n if name:args.append(name)\n return json.loads(run(*args) or '{}')\ntry:\n    def render(env):\n     return [x for x in yaml.safe_load_all(run('kubectl','kustomize','/course/5/api-gateway/'+env)) if x]\n    def correct(d,ns,maximum):\n     s=d['spec']; ref=s['scaleTargetRef']\n     if not (d['metadata']['name']=='api-gateway' and d['metadata'].get('namespace',ns)==ns and ref['kind']=='Deployment' and ref['name']=='api-gateway' and s.get('minReplicas',1)==2 and s['maxReplicas']==maximum):return False\n     if d['apiVersion']=='autoscaling/v1':return s['targetCPUUtilizationPercentage']==int('50%'[:-1])\n     return any(m.get('type')=='Resource' and m['resource']['name']=='cpu' and m['resource']['target'].get('type')=='Utilization' and m['resource']['target']['averageUtilization']==int('50%'[:-1]) for m in s['metrics'])\n\n    docs=render('prod')\n    assert any(x['kind']=='Deployment' and x['metadata']['name']=='api-gateway' for x in docs)\n    assert any(x['kind']=='HorizontalPodAutoscaler' and x['metadata'].get('namespace')=='api-gateway-prod' and correct(x,'api-gateway-prod',6) for x in docs)\nexcept (AssertionError,KeyError,IndexError,ValueError,TypeError,AttributeError,yaml.YAMLError,FileNotFoundError):\n    raise SystemExit(1)\nexcept Exception:\n    raise SystemExit(2)\nPYTEST\n",
+          "timeout": 18,
+          "root": false,
+          "label": "Prod overlay",
+          "note_fail": "Review the scaling target, limits and CPU metric in the rendered resources.",
+          "note_unknown": "Could not verify prod overlay."
+        },
+        {
+          "machine": "room5",
+          "script": "python3 -B - <<'PYTEST'\n\nimport sys,re,json,os,subprocess,shlex,base64,hashlib,datetime,yaml\nfrom pathlib import Path\nfrom decimal import Decimal\ndef run(*args):\n r=subprocess.run(args,capture_output=True,text=True,timeout=7)\n if r.returncode: raise RuntimeError()\n return r.stdout\ndef get(kind,ns='',name=''):\n args=['kubectl','--request-timeout=5s','get',kind,'-o','json','--ignore-not-found']\n if ns:args+=['-n',ns]\n if name:args.append(name)\n return json.loads(run(*args) or '{}')\ntry:\n    def correct(d,ns,maximum):\n     s=d['spec']; ref=s['scaleTargetRef']\n     if not (d['metadata']['name']=='api-gateway' and d['metadata'].get('namespace',ns)==ns and ref['kind']=='Deployment' and ref['name']=='api-gateway' and s.get('minReplicas',1)==2 and s['maxReplicas']==maximum):return False\n     if d['apiVersion']=='autoscaling/v1':return s['targetCPUUtilizationPercentage']==int('50%'[:-1])\n     return any(m.get('type')=='Resource' and m['resource']['name']=='cpu' and m['resource']['target'].get('type')=='Utilization' and m['resource']['target']['averageUtilization']==int('50%'[:-1]) for m in s['metrics'])\n\n    assert correct(get('hpa','api-gateway-prod','api-gateway'),'api-gateway-prod',6) and get('deployment','api-gateway-prod','api-gateway')\nexcept (AssertionError,KeyError,IndexError,ValueError,TypeError,AttributeError,yaml.YAMLError,FileNotFoundError):\n    raise SystemExit(1)\nexcept Exception:\n    raise SystemExit(2)\nPYTEST\n",
+          "timeout": 18,
+          "root": false,
+          "label": "Prod autoscaler",
+          "note_fail": "Check the deployed autoscaler and its target.",
+          "note_unknown": "Could not verify prod autoscaler."
+        }
+      ]
+    },
+    "A06": {
+      "setup": [
+        {
+          "machine": "room2",
+          "root": true,
+          "timeout": 90,
+          "script": "set -euo pipefail\nexport KUBECONFIG=/etc/kubernetes/admin.conf DEBIAN_FRONTEND=noninteractive\nkubectl apply -f - <<'OBJECTS'\n{\"apiVersion\":\"v1\",\"kind\":\"Namespace\",\"metadata\":{\"name\":\"project-t230\"}}\nOBJECTS\ninstall -d -m 755 /Volumes/Data\n"
+        }
+      ],
+      "checks": [
+        {
+          "machine": "room2",
+          "script": "python3 -B - <<'PYTEST'\n\nimport sys,re,json,os,subprocess,shlex,base64,hashlib,datetime,yaml\nfrom pathlib import Path\nfrom decimal import Decimal\ndef run(*args):\n r=subprocess.run(args,capture_output=True,text=True,timeout=7)\n if r.returncode: raise RuntimeError()\n return r.stdout\ndef get(kind,ns='',name=''):\n args=['kubectl','--request-timeout=5s','get',kind,'-o','json','--ignore-not-found']\n if ns:args+=['-n',ns]\n if name:args.append(name)\n return json.loads(run(*args) or '{}')\ndef quantity(x):\n m=re.fullmatch(r'([0-9.eE+-]+)([numkKMGT]i?)?',str(x))\n if not m:return -1\n u=m[2] or ''\n return Decimal(m[1])*Decimal({'':1,'n':'1e-9','u':'1e-6','m':'.001','k':1000,'K':1000,'M':10**6,'G':10**9,'T':10**12,'Ki':1024,'Mi':2**20,'Gi':2**30,'Ti':2**40}[u])\ntry:\n\n\n    s=get('pv','','safari-pv')['spec']\n    assert s['hostPath']['path'].rstrip('/')=='/Volumes/Data' and not s.get('storageClassName')\n    assert s['accessModes']==['ReadWriteOnce'] and quantity(s['capacity']['storage'])==2*2**30\nexcept (AssertionError,KeyError,IndexError,ValueError,TypeError,AttributeError,yaml.YAMLError,FileNotFoundError):\n    raise SystemExit(1)\nexcept Exception:\n    raise SystemExit(2)\nPYTEST\n",
+          "timeout": 18,
+          "root": false,
+          "label": "Volume specification",
+          "note_fail": "Review capacity, access mode, class and host directory.",
+          "note_unknown": "Could not verify volume specification."
+        },
+        {
+          "machine": "room2",
+          "script": "python3 -B - <<'PYTEST'\n\nimport sys,re,json,os,subprocess,shlex,base64,hashlib,datetime,yaml\nfrom pathlib import Path\nfrom decimal import Decimal\ndef run(*args):\n r=subprocess.run(args,capture_output=True,text=True,timeout=7)\n if r.returncode: raise RuntimeError()\n return r.stdout\ndef get(kind,ns='',name=''):\n args=['kubectl','--request-timeout=5s','get',kind,'-o','json','--ignore-not-found']\n if ns:args+=['-n',ns]\n if name:args.append(name)\n return json.loads(run(*args) or '{}')\ndef quantity(x):\n m=re.fullmatch(r'([0-9.eE+-]+)([numkKMGT]i?)?',str(x))\n if not m:return -1\n u=m[2] or ''\n return Decimal(m[1])*Decimal({'':1,'n':'1e-9','u':'1e-6','m':'.001','k':1000,'K':1000,'M':10**6,'G':10**9,'T':10**12,'Ki':1024,'Mi':2**20,'Gi':2**30,'Ti':2**40}[u])\ntry:\n\n\n    s=get('pvc','project-t230','safari-pvc')['spec']\n    assert not s.get('storageClassName') and s['accessModes']==['ReadWriteOnce'] and quantity(s['resources']['requests']['storage'])==2*2**30\nexcept (AssertionError,KeyError,IndexError,ValueError,TypeError,AttributeError,yaml.YAMLError,FileNotFoundError):\n    raise SystemExit(1)\nexcept Exception:\n    raise SystemExit(2)\nPYTEST\n",
+          "timeout": 18,
+          "root": false,
+          "label": "Claim specification",
+          "note_fail": "Check the claim size, access mode and storage class.",
+          "note_unknown": "Could not verify claim specification."
+        },
+        {
+          "machine": "room2",
+          "script": "python3 -B - <<'PYTEST'\n\nimport sys,re,json,os,subprocess,shlex,base64,hashlib,datetime,yaml\nfrom pathlib import Path\nfrom decimal import Decimal\ndef run(*args):\n r=subprocess.run(args,capture_output=True,text=True,timeout=7)\n if r.returncode: raise RuntimeError()\n return r.stdout\ndef get(kind,ns='',name=''):\n args=['kubectl','--request-timeout=5s','get',kind,'-o','json','--ignore-not-found']\n if ns:args+=['-n',ns]\n if name:args.append(name)\n return json.loads(run(*args) or '{}')\ntry:\n\n\n    d=get('pvc','project-t230','safari-pvc')\n    assert d['status']['phase']=='Bound' and d['spec']['volumeName']=='safari-pv'\nexcept (AssertionError,KeyError,IndexError,ValueError,TypeError,AttributeError,yaml.YAMLError,FileNotFoundError):\n    raise SystemExit(1)\nexcept Exception:\n    raise SystemExit(2)\nPYTEST\n",
+          "timeout": 18,
+          "root": false,
+          "label": "Volume binding",
+          "note_fail": "Confirm the claim is bound to the requested volume.",
+          "note_unknown": "Could not verify volume binding."
+        },
+        {
+          "machine": "room2",
+          "script": "python3 -B - <<'PYTEST'\n\nimport sys,re,json,os,subprocess,shlex,base64,hashlib,datetime,yaml\nfrom pathlib import Path\nfrom decimal import Decimal\ndef run(*args):\n r=subprocess.run(args,capture_output=True,text=True,timeout=7)\n if r.returncode: raise RuntimeError()\n return r.stdout\ndef get(kind,ns='',name=''):\n args=['kubectl','--request-timeout=5s','get',kind,'-o','json','--ignore-not-found']\n if ns:args+=['-n',ns]\n if name:args.append(name)\n return json.loads(run(*args) or '{}')\ndef eqimage(x,image):\n return re.sub(r'^(?:(?:docker.io|index.docker.io)/)?(?:library/)?','',x)==image\ntry:\n\n\n    d=get('deployment','project-t230','safari')\n    s=d['spec']['template']['spec']\n    vol={v['name'] for v in s['volumes'] if v.get('persistentVolumeClaim',{}).get('claimName')=='safari-pvc'}\n    assert any(eqimage(c['image'],'httpd:2-alpine') and any(m['name'] in vol and m['mountPath'].rstrip('/')=='/tmp/safari-data' for m in c.get('volumeMounts',[])) for c in s['containers'])\n    assert d['status'].get('availableReplicas',0)>0\nexcept (AssertionError,KeyError,IndexError,ValueError,TypeError,AttributeError,yaml.YAMLError,FileNotFoundError):\n    raise SystemExit(1)\nexcept Exception:\n    raise SystemExit(2)\nPYTEST\n",
+          "timeout": 18,
+          "root": false,
+          "label": "Mounted workload",
+          "note_fail": "Verify the image and claim mount in an available Deployment.",
+          "note_unknown": "Could not verify mounted workload."
+        }
+      ]
+    },
+    "A07": {
+      "setup": [
+        {
+          "machine": "room5",
+          "root": true,
+          "timeout": 110,
+          "script": "set -eu\n\nfor i in {1..95}; do\n if [ -f /run/phase-7 ]; then break; fi\n if ! systemctl is-active --quiet practice-init; then test -f /run/phase-7; fi\n sleep 1\ndone\n"
+        },
+        {
+          "machine": "room5",
+          "root": true,
+          "timeout": 110,
+          "script": "set -eu\n\nfor i in {1..95}; do\n if [ -f /run/phase-7 ]; then break; fi\n if ! systemctl is-active --quiet practice-init; then test -f /run/phase-7; fi\n sleep 1\ndone\n"
+        },
+        {
+          "machine": "room5",
+          "root": true,
+          "timeout": 110,
+          "script": "set -eu\n\nfor i in {1..95}; do\n if [ -f /run/phase-7 ]; then break; fi\n if ! systemctl is-active --quiet practice-init; then test -f /run/phase-7; fi\n sleep 1\ndone\n"
+        },
+        {
+          "machine": "room5",
+          "root": true,
+          "timeout": 110,
+          "script": "set -eu\n\nfor i in {1..95}; do\n if [ -f /run/phase-7 ]; then break; fi\n if ! systemctl is-active --quiet practice-init; then test -f /run/phase-7; fi\n sleep 1\ndone\ntest -f /run/phase-7\n"
+        }
+      ],
+      "checks": [
+        {
+          "machine": "room5",
+          "script": "python3 -B - <<'PYTEST'\n\nimport sys,re,json,os,subprocess,shlex,base64,hashlib,datetime,yaml\nfrom pathlib import Path\nfrom decimal import Decimal\ndef read(f):\n path=Path(f)\n assert path.is_file() and path.stat().st_size<5000000\n return path.read_text().strip()\ntry:\n    def shows(path,resources,containers):\n     for line in read(path).replace('\\\\\\n',' ').splitlines():\n      args=shlex.split(line,comments=True)\n      if not args:continue\n      if args[0] in ('sudo','exec','command'):args=args[1:]\n      if not args or os.path.basename(args[0])!='kubectl':continue\n      words=[x for x in args[1:] if not x.startswith('-')]\n      if len(words)!=2 or words[0]!='top' or words[1] not in resources:continue\n      if containers and not set(args).intersection({'--containers','--containers=true'}):continue\n      if any(x.startswith('>') or x=='--help' for x in args):continue\n      return True\n     return False\n\n    assert shows('/course/7/node.sh',('node','nodes','no'),False)\nexcept (AssertionError,KeyError,IndexError,ValueError,TypeError,AttributeError,yaml.YAMLError,FileNotFoundError):\n    raise SystemExit(1)\nexcept Exception:\n    raise SystemExit(2)\nPYTEST\n",
+          "timeout": 18,
+          "root": false,
+          "label": "Node metrics script",
+          "note_fail": "Check that the script requests node usage.",
+          "note_unknown": "Could not verify node metrics script."
+        },
+        {
+          "machine": "room5",
+          "script": "python3 -B - <<'PYTEST'\n\nimport sys,re,json,os,subprocess,shlex,base64,hashlib,datetime,yaml\nfrom pathlib import Path\nfrom decimal import Decimal\ndef read(f):\n path=Path(f)\n assert path.is_file() and path.stat().st_size<5000000\n return path.read_text().strip()\ntry:\n    def shows(path,resources,containers):\n     for line in read(path).replace('\\\\\\n',' ').splitlines():\n      args=shlex.split(line,comments=True)\n      if not args:continue\n      if args[0] in ('sudo','exec','command'):args=args[1:]\n      if not args or os.path.basename(args[0])!='kubectl':continue\n      words=[x for x in args[1:] if not x.startswith('-')]\n      if len(words)!=2 or words[0]!='top' or words[1] not in resources:continue\n      if containers and not set(args).intersection({'--containers','--containers=true'}):continue\n      if any(x.startswith('>') or x=='--help' for x in args):continue\n      return True\n     return False\n\n    assert shows('/course/7/pod.sh',('po','pod','pods'),True)\nexcept (AssertionError,KeyError,IndexError,ValueError,TypeError,AttributeError,yaml.YAMLError,FileNotFoundError):\n    raise SystemExit(1)\nexcept Exception:\n    raise SystemExit(2)\nPYTEST\n",
+          "timeout": 18,
+          "root": false,
+          "label": "Container metrics script",
+          "note_fail": "Check that the script requests per-container usage for pods.",
+          "note_unknown": "Could not verify container metrics script."
+        }
+      ]
+    },
+    "A08": {
+      "setup": [
+        {
+          "machine": "room3",
+          "root": true,
+          "timeout": 90,
+          "script": "set -euo pipefail\nexport KUBECONFIG=/etc/kubernetes/admin.conf DEBIAN_FRONTEND=noninteractive\ntest -r /home/labworker/.ssh/id_ed25519\ndocker exec cka3962-node1 kubelet --version | grep -F 'v1.37.0'\ndocker exec cka3962-node1 apt-cache policy kubeadm | grep -F '1.37.4-'\n"
+        }
+      ],
+      "checks": [
+        {
+          "machine": "room3",
+          "script": "export KUBECONFIG=/etc/kubernetes/admin.conf\npython3 -B - <<'PYTEST'\n\nimport sys,re,json,os,subprocess,shlex,base64,hashlib,datetime,yaml\nfrom pathlib import Path\nfrom decimal import Decimal\ntry:\n\n\n    roots=[x.parent/'root' for x in Path('/proc').glob('[0-9]*/comm') if x.exists() and x.read_text().strip()=='systemd' and (x.parent/'root/etc/hostname').is_file() and (x.parent/'root/etc/hostname').read_text().strip()=='cka3962-node1']\n    assert roots\n    db=(roots[0]/'var/lib/dpkg/status').read_text()\n    for name in ['kubeadm','kubelet','kubectl']:\n     assert any(b.startswith('Package: '+name+'\\n') and 'installed\\n' in b and re.search(r'(?m)^Version: 1\\.37\\.4-',b) for b in db.split('\\n\\n'))\nexcept (AssertionError,KeyError,IndexError,ValueError,TypeError,AttributeError,yaml.YAMLError,FileNotFoundError):\n    raise SystemExit(1)\nexcept Exception:\n    raise SystemExit(2)\nPYTEST\n",
+          "timeout": 18,
+          "root": true,
+          "label": "Worker package versions",
+          "note_fail": "Check the installed node tools against the control plane.",
+          "note_unknown": "Could not verify worker package versions."
+        },
+        {
+          "machine": "room3",
+          "script": "python3 -B - <<'PYTEST'\n\nimport sys,re,json,os,subprocess,shlex,base64,hashlib,datetime,yaml\nfrom pathlib import Path\nfrom decimal import Decimal\ndef run(*args):\n r=subprocess.run(args,capture_output=True,text=True,timeout=7)\n if r.returncode: raise RuntimeError()\n return r.stdout\ndef get(kind,ns='',name=''):\n args=['kubectl','--request-timeout=5s','get',kind,'-o','json','--ignore-not-found']\n if ns:args+=['-n',ns]\n if name:args.append(name)\n return json.loads(run(*args) or '{}')\ntry:\n    node=get('node','','cka3962-node1')\n    cp=get('node','','cka3962')\n\n    assert node and node['metadata']['uid']!=cp['metadata']['uid']\nexcept (AssertionError,KeyError,IndexError,ValueError,TypeError,AttributeError,yaml.YAMLError,FileNotFoundError):\n    raise SystemExit(1)\nexcept Exception:\n    raise SystemExit(2)\nPYTEST\n",
+          "timeout": 18,
+          "root": false,
+          "label": "Node registration",
+          "note_fail": "Verify the worker is registered with this control plane.",
+          "note_unknown": "Could not verify node registration."
+        },
+        {
+          "machine": "room3",
+          "script": "python3 -B - <<'PYTEST'\n\nimport sys,re,json,os,subprocess,shlex,base64,hashlib,datetime,yaml\nfrom pathlib import Path\nfrom decimal import Decimal\ndef run(*args):\n r=subprocess.run(args,capture_output=True,text=True,timeout=7)\n if r.returncode: raise RuntimeError()\n return r.stdout\ndef get(kind,ns='',name=''):\n args=['kubectl','--request-timeout=5s','get',kind,'-o','json','--ignore-not-found']\n if ns:args+=['-n',ns]\n if name:args.append(name)\n return json.loads(run(*args) or '{}')\ndef ready(x):\n return any(c['type']=='Ready' and c['status']=='True' for c in x.get('status',{}).get('conditions',[]))\n\ntry:\n    node=get('node','','cka3962-node1')\n    cp=get('node','','cka3962')\n\n    assert ready(node) and node['status']['nodeInfo']['kubeletVersion']==cp['status']['nodeInfo']['kubeletVersion']\nexcept (AssertionError,KeyError,IndexError,ValueError,TypeError,AttributeError,yaml.YAMLError,FileNotFoundError):\n    raise SystemExit(1)\nexcept Exception:\n    raise SystemExit(2)\nPYTEST\n",
+          "timeout": 18,
+          "root": false,
+          "label": "Worker readiness",
+          "note_fail": "Verify readiness and the reported kubelet version.",
+          "note_unknown": "Could not verify worker readiness."
+        }
+      ]
+    },
+    "A09": {
+      "setup": [
+        {
+          "machine": "room1",
+          "root": true,
+          "timeout": 90,
+          "script": "set -euo pipefail\nexport KUBECONFIG=/etc/kubernetes/admin.conf DEBIAN_FRONTEND=noninteractive\ninstall -d -o labworker -g labworker /course/9\nkubectl apply -f - <<'OBJECTS'\n{\"apiVersion\":\"v1\",\"kind\":\"Namespace\",\"metadata\":{\"name\":\"project-swan\"}}\nOBJECTS\nkubectl apply -f - <<'OBJECTS'\n{\"apiVersion\":\"v1\",\"kind\":\"ServiceAccount\",\"metadata\":{\"name\":\"secret-reader\",\"namespace\":\"project-swan\"}}\n---\n{\"apiVersion\":\"v1\",\"kind\":\"Secret\",\"metadata\":{\"name\":\"catalog-blue\",\"namespace\":\"project-swan\"},\"type\":\"Opaque\",\"stringData\":{\"sample\":\"blue\"}}\n---\n{\"apiVersion\":\"v1\",\"kind\":\"Secret\",\"metadata\":{\"name\":\"catalog-green\",\"namespace\":\"default\"},\"type\":\"Opaque\",\"stringData\":{\"sample\":\"green\"}}\n---\n{\"apiVersion\":\"rbac.authorization.k8s.io/v1\",\"kind\":\"ClusterRole\",\"metadata\":{\"name\":\"catalog-reader\"},\"rules\":[{\"apiGroups\":[\"\"],\"resources\":[\"secrets\"],\"verbs\":[\"list\",\"get\"]}]}\n---\n{\"apiVersion\":\"rbac.authorization.k8s.io/v1\",\"kind\":\"ClusterRoleBinding\",\"metadata\":{\"name\":\"catalog-reader\"},\"roleRef\":{\"apiGroup\":\"rbac.authorization.k8s.io\",\"kind\":\"ClusterRole\",\"name\":\"catalog-reader\"},\"subjects\":[{\"kind\":\"ServiceAccount\",\"name\":\"secret-reader\",\"namespace\":\"project-swan\"}]}\nOBJECTS\n"
+        }
+      ],
+      "checks": [
+        {
+          "machine": "room1",
+          "script": "python3 -B - <<'PYTEST'\n\nimport sys,re,json,os,subprocess,shlex,base64,hashlib,datetime,yaml\nfrom pathlib import Path\nfrom decimal import Decimal\ndef run(*args):\n r=subprocess.run(args,capture_output=True,text=True,timeout=7)\n if r.returncode: raise RuntimeError()\n return r.stdout\ndef get(kind,ns='',name=''):\n args=['kubectl','--request-timeout=5s','get',kind,'-o','json','--ignore-not-found']\n if ns:args+=['-n',ns]\n if name:args.append(name)\n return json.loads(run(*args) or '{}')\ndef eqimage(x,image):\n return re.sub(r'^(?:(?:docker.io|index.docker.io)/)?(?:library/)?','',x)==image\ndef ready(x):\n return any(c['type']=='Ready' and c['status']=='True' for c in x.get('status',{}).get('conditions',[]))\n\ntry:\n\n\n    d=get('pod','project-swan','api-contact')\n    assert d['spec']['serviceAccountName']=='secret-reader' and any(eqimage(c['image'],'nginx:1-alpine') for c in d['spec']['containers']) and ready(d)\nexcept (AssertionError,KeyError,IndexError,ValueError,TypeError,AttributeError,yaml.YAMLError,FileNotFoundError):\n    raise SystemExit(1)\nexcept Exception:\n    raise SystemExit(2)\nPYTEST\n",
+          "timeout": 18,
+          "root": false,
+          "label": "Pod identity",
+          "note_fail": "Verify the service account, image and pod readiness.",
+          "note_unknown": "Could not verify pod identity."
+        },
+        {
+          "machine": "room1",
+          "script": "python3 -B - <<'PYTEST'\n\nimport sys,re,json,os,subprocess,shlex,base64,hashlib,datetime,yaml\nfrom pathlib import Path\nfrom decimal import Decimal\ndef run(*args):\n r=subprocess.run(args,capture_output=True,text=True,timeout=7)\n if r.returncode: raise RuntimeError()\n return r.stdout\ndef get(kind,ns='',name=''):\n args=['kubectl','--request-timeout=5s','get',kind,'-o','json','--ignore-not-found']\n if ns:args+=['-n',ns]\n if name:args.append(name)\n return json.loads(run(*args) or '{}')\ndef read(f):\n path=Path(f)\n assert path.is_file() and path.stat().st_size<5000000\n return path.read_text().strip()\ntry:\n\n\n    d=json.loads(read('/course/9/result.json'))\n    assert d['kind']=='SecretList' and d['apiVersion']=='v1'\n    pairs={(i['metadata']['namespace'],i['metadata']['name']):i for i in d['items']}\n    for space,name in [('project-swan','catalog-blue'),('default','catalog-green')]:\n     ref=get('secret',space,name)\n     record=pairs[space,name]\n     assert record['metadata']['uid']==ref['metadata']['uid'] and record['data']==ref['data']\n    assert any(k[0]=='kube-system' for k in pairs)\nexcept (AssertionError,KeyError,IndexError,ValueError,TypeError,AttributeError,yaml.YAMLError,FileNotFoundError):\n    raise SystemExit(1)\nexcept Exception:\n    raise SystemExit(2)\nPYTEST\n",
+          "timeout": 18,
+          "root": false,
+          "label": "API response",
+          "note_fail": "Check the response type and the scope of the returned collection.",
+          "note_unknown": "Could not verify aPI response."
+        }
+      ]
+    },
+    "A10": {
+      "setup": [
+        {
+          "machine": "room3",
+          "root": true,
+          "timeout": 90,
+          "script": "set -euo pipefail\nexport KUBECONFIG=/etc/kubernetes/admin.conf DEBIAN_FRONTEND=noninteractive\nkubectl apply -f - <<'OBJECTS'\n{\"apiVersion\":\"v1\",\"kind\":\"Namespace\",\"metadata\":{\"name\":\"project-hamster\"}}\nOBJECTS\n"
+        }
+      ],
+      "checks": [
+        {
+          "machine": "room3",
+          "script": "python3 -B - <<'PYTEST'\n\nimport sys,re,json,os,subprocess,shlex,base64,hashlib,datetime,yaml\nfrom pathlib import Path\nfrom decimal import Decimal\ndef run(*args):\n r=subprocess.run(args,capture_output=True,text=True,timeout=7)\n if r.returncode: raise RuntimeError()\n return r.stdout\ndef get(kind,ns='',name=''):\n args=['kubectl','--request-timeout=5s','get',kind,'-o','json','--ignore-not-found']\n if ns:args+=['-n',ns]\n if name:args.append(name)\n return json.loads(run(*args) or '{}')\ntry:\n\n\n    assert get('sa','project-hamster','processor')\nexcept (AssertionError,KeyError,IndexError,ValueError,TypeError,AttributeError,yaml.YAMLError,FileNotFoundError):\n    raise SystemExit(1)\nexcept Exception:\n    raise SystemExit(2)\nPYTEST\n",
+          "timeout": 18,
+          "root": false,
+          "label": "Service account",
+          "note_fail": "Verify the account in the requested namespace.",
+          "note_unknown": "Could not verify service account."
+        },
+        {
+          "machine": "room3",
+          "script": "python3 -B - <<'PYTEST'\n\nimport sys,re,json,os,subprocess,shlex,base64,hashlib,datetime,yaml\nfrom pathlib import Path\nfrom decimal import Decimal\ndef run(*args):\n r=subprocess.run(args,capture_output=True,text=True,timeout=7)\n if r.returncode: raise RuntimeError()\n return r.stdout\ndef get(kind,ns='',name=''):\n args=['kubectl','--request-timeout=5s','get',kind,'-o','json','--ignore-not-found']\n if ns:args+=['-n',ns]\n if name:args.append(name)\n return json.loads(run(*args) or '{}')\ntry:\n\n\n    rules=get('role','project-hamster','processor')['rules']\n    assert all(r['apiGroups']==[''] and set(r['verbs'])=={'create'} and not r.get('resourceNames') for r in rules)\n    assert {x for r in rules for x in r['resources']}=={'secrets','configmaps'}\nexcept (AssertionError,KeyError,IndexError,ValueError,TypeError,AttributeError,yaml.YAMLError,FileNotFoundError):\n    raise SystemExit(1)\nexcept Exception:\n    raise SystemExit(2)\nPYTEST\n",
+          "timeout": 18,
+          "root": false,
+          "label": "Role permissions",
+          "note_fail": "Review the resources, verbs and scope of the role.",
+          "note_unknown": "Could not verify role permissions."
+        },
+        {
+          "machine": "room3",
+          "script": "python3 -B - <<'PYTEST'\n\nimport sys,re,json,os,subprocess,shlex,base64,hashlib,datetime,yaml\nfrom pathlib import Path\nfrom decimal import Decimal\ndef run(*args):\n r=subprocess.run(args,capture_output=True,text=True,timeout=7)\n if r.returncode: raise RuntimeError()\n return r.stdout\ndef get(kind,ns='',name=''):\n args=['kubectl','--request-timeout=5s','get',kind,'-o','json','--ignore-not-found']\n if ns:args+=['-n',ns]\n if name:args.append(name)\n return json.loads(run(*args) or '{}')\ntry:\n\n\n    d=get('rolebinding','project-hamster','processor')\n    assert d['roleRef']['name']=='processor' and d['roleRef']['kind']=='Role'\n    assert any(x['kind']=='ServiceAccount' and x['name']=='processor' and x.get('namespace','project-hamster')=='project-hamster' for x in d['subjects'])\nexcept (AssertionError,KeyError,IndexError,ValueError,TypeError,AttributeError,yaml.YAMLError,FileNotFoundError):\n    raise SystemExit(1)\nexcept Exception:\n    raise SystemExit(2)\nPYTEST\n",
+          "timeout": 18,
+          "root": false,
+          "label": "Role assignment",
+          "note_fail": "Check the binding subject and referenced role.",
+          "note_unknown": "Could not verify role assignment."
+        }
+      ]
+    },
+    "A11": {
+      "setup": [
+        {
+          "machine": "room4",
+          "root": true,
+          "timeout": 90,
+          "script": "set -euo pipefail\nexport KUBECONFIG=/etc/kubernetes/admin.conf DEBIAN_FRONTEND=noninteractive\nkubectl apply -f - <<'OBJECTS'\n{\"apiVersion\":\"v1\",\"kind\":\"Namespace\",\"metadata\":{\"name\":\"project-tiger\"}}\nOBJECTS\n"
+        }
+      ],
+      "checks": [
+        {
+          "machine": "room4",
+          "script": "python3 -B - <<'PYTEST'\n\nimport sys,re,json,os,subprocess,shlex,base64,hashlib,datetime,yaml\nfrom pathlib import Path\nfrom decimal import Decimal\ndef run(*args):\n r=subprocess.run(args,capture_output=True,text=True,timeout=7)\n if r.returncode: raise RuntimeError()\n return r.stdout\ndef get(kind,ns='',name=''):\n args=['kubectl','--request-timeout=5s','get',kind,'-o','json','--ignore-not-found']\n if ns:args+=['-n',ns]\n if name:args.append(name)\n return json.loads(run(*args) or '{}')\ndef eqimage(x,image):\n return re.sub(r'^(?:(?:docker.io|index.docker.io)/)?(?:library/)?','',x)==image\ntry:\n    d=get('daemonset','project-tiger','lab-sample')\n    t=d['spec']['template']\n    cs=t['spec']['containers']\n\n    assert {'id': 'lab-sample', 'uuid': '00000000-0000-4000-8000-000000000001'}.items()<=t['metadata']['labels'].items() and any(eqimage(c['image'],'httpd:2-alpine') for c in cs)\nexcept (AssertionError,KeyError,IndexError,ValueError,TypeError,AttributeError,yaml.YAMLError,FileNotFoundError):\n    raise SystemExit(1)\nexcept Exception:\n    raise SystemExit(2)\nPYTEST\n",
+          "timeout": 18,
+          "root": false,
+          "label": "DaemonSet template",
+          "note_fail": "Review pod labels and the container image.",
+          "note_unknown": "Could not verify daemonSet template."
+        },
+        {
+          "machine": "room4",
+          "script": "python3 -B - <<'PYTEST'\n\nimport sys,re,json,os,subprocess,shlex,base64,hashlib,datetime,yaml\nfrom pathlib import Path\nfrom decimal import Decimal\ndef run(*args):\n r=subprocess.run(args,capture_output=True,text=True,timeout=7)\n if r.returncode: raise RuntimeError()\n return r.stdout\ndef get(kind,ns='',name=''):\n args=['kubectl','--request-timeout=5s','get',kind,'-o','json','--ignore-not-found']\n if ns:args+=['-n',ns]\n if name:args.append(name)\n return json.loads(run(*args) or '{}')\ndef eqimage(x,image):\n return re.sub(r'^(?:(?:docker.io|index.docker.io)/)?(?:library/)?','',x)==image\ndef quantity(x):\n m=re.fullmatch(r'([0-9.eE+-]+)([numkKMGT]i?)?',str(x))\n if not m:return -1\n u=m[2] or ''\n return Decimal(m[1])*Decimal({'':1,'n':'1e-9','u':'1e-6','m':'.001','k':1000,'K':1000,'M':10**6,'G':10**9,'T':10**12,'Ki':1024,'Mi':2**20,'Gi':2**30,'Ti':2**40}[u])\ntry:\n    d=get('daemonset','project-tiger','lab-sample')\n    t=d['spec']['template']\n    cs=t['spec']['containers']\n\n    assert any(eqimage(c['image'],'httpd:2-alpine') and quantity(c['resources']['requests']['cpu'])==quantity('10m') and quantity(c['resources']['requests']['memory'])==quantity('10Mi') for c in cs)\nexcept (AssertionError,KeyError,IndexError,ValueError,TypeError,AttributeError,yaml.YAMLError,FileNotFoundError):\n    raise SystemExit(1)\nexcept Exception:\n    raise SystemExit(2)\nPYTEST\n",
+          "timeout": 18,
+          "root": false,
+          "label": "Resource requests",
+          "note_fail": "Review CPU and memory units in the container requests.",
+          "note_unknown": "Could not verify resource requests."
+        },
+        {
+          "machine": "room4",
+          "script": "python3 -B - <<'PYTEST'\n\nimport sys,re,json,os,subprocess,shlex,base64,hashlib,datetime,yaml\nfrom pathlib import Path\nfrom decimal import Decimal\ndef run(*args):\n r=subprocess.run(args,capture_output=True,text=True,timeout=7)\n if r.returncode: raise RuntimeError()\n return r.stdout\ndef get(kind,ns='',name=''):\n args=['kubectl','--request-timeout=5s','get',kind,'-o','json','--ignore-not-found']\n if ns:args+=['-n',ns]\n if name:args.append(name)\n return json.loads(run(*args) or '{}')\ndef ready(x):\n return any(c['type']=='Ready' and c['status']=='True' for c in x.get('status',{}).get('conditions',[]))\n\ntry:\n    d=get('daemonset','project-tiger','lab-sample')\n    t=d['spec']['template']\n    cs=t['spec']['containers']\n\n    allnodes={x['metadata']['name'] for x in get('nodes')['items']}\n    actual={x['spec']['nodeName'] for x in get('pods','project-tiger')['items'] if ready(x) and any(o['uid']==d['metadata']['uid'] for o in x['metadata'].get('ownerReferences',[]))}\n    assert len(allnodes)>=3 and actual==allnodes\nexcept (AssertionError,KeyError,IndexError,ValueError,TypeError,AttributeError,yaml.YAMLError,FileNotFoundError):\n    raise SystemExit(1)\nexcept Exception:\n    raise SystemExit(2)\nPYTEST\n",
+          "timeout": 18,
+          "root": false,
+          "label": "Node coverage",
+          "note_fail": "Verify a ready replica on each worker and control plane.",
+          "note_unknown": "Could not verify node coverage."
+        }
+      ]
+    },
+    "A12": {
+      "setup": [
+        {
+          "machine": "room4",
+          "root": true,
+          "timeout": 90,
+          "script": "set -euo pipefail\nexport KUBECONFIG=/etc/kubernetes/admin.conf DEBIAN_FRONTEND=noninteractive\nkubectl apply -f - <<'OBJECTS'\n{\"apiVersion\":\"v1\",\"kind\":\"Namespace\",\"metadata\":{\"name\":\"project-tiger\"}}\nOBJECTS\n"
+        }
+      ],
+      "checks": [
+        {
+          "machine": "room4",
+          "script": "python3 -B - <<'PYTEST'\n\nimport sys,re,json,os,subprocess,shlex,base64,hashlib,datetime,yaml\nfrom pathlib import Path\nfrom decimal import Decimal\ndef run(*args):\n r=subprocess.run(args,capture_output=True,text=True,timeout=7)\n if r.returncode: raise RuntimeError()\n return r.stdout\ndef get(kind,ns='',name=''):\n args=['kubectl','--request-timeout=5s','get',kind,'-o','json','--ignore-not-found']\n if ns:args+=['-n',ns]\n if name:args.append(name)\n return json.loads(run(*args) or '{}')\ntry:\n    d=get('deployment','project-tiger','deploy-important')\n    t=d['spec']['template']\n    s=t['spec']\n    labels=t['metadata']['labels']\n\n    wanted={'id': 'very-important'}.items()\n    assert d['spec']['replicas']==3 and wanted<=d['metadata']['labels'].items() and wanted<=labels.items()\nexcept (AssertionError,KeyError,IndexError,ValueError,TypeError,AttributeError,yaml.YAMLError,FileNotFoundError):\n    raise SystemExit(1)\nexcept Exception:\n    raise SystemExit(2)\nPYTEST\n",
+          "timeout": 18,
+          "root": false,
+          "label": "Deployment size and labels",
+          "note_fail": "Review the requested replica count and labels on both objects.",
+          "note_unknown": "Could not verify deployment size and labels."
+        },
+        {
+          "machine": "room4",
+          "script": "python3 -B - <<'PYTEST'\n\nimport sys,re,json,os,subprocess,shlex,base64,hashlib,datetime,yaml\nfrom pathlib import Path\nfrom decimal import Decimal\ndef run(*args):\n r=subprocess.run(args,capture_output=True,text=True,timeout=7)\n if r.returncode: raise RuntimeError()\n return r.stdout\ndef get(kind,ns='',name=''):\n args=['kubectl','--request-timeout=5s','get',kind,'-o','json','--ignore-not-found']\n if ns:args+=['-n',ns]\n if name:args.append(name)\n return json.loads(run(*args) or '{}')\ndef eqimage(x,image):\n return re.sub(r'^(?:(?:docker.io|index.docker.io)/)?(?:library/)?','',x)==image\ntry:\n    d=get('deployment','project-tiger','deploy-important')\n    t=d['spec']['template']\n    s=t['spec']\n    labels=t['metadata']['labels']\n\n    cs={c['name']:c['image'] for c in s['containers']}\n    assert len(cs)==2 and eqimage(cs['container1'],'nginx:1-alpine') and eqimage(cs['container2'],'registry.k8s.io/pause:3.10')\nexcept (AssertionError,KeyError,IndexError,ValueError,TypeError,AttributeError,yaml.YAMLError,FileNotFoundError):\n    raise SystemExit(1)\nexcept Exception:\n    raise SystemExit(2)\nPYTEST\n",
+          "timeout": 18,
+          "root": false,
+          "label": "Container pair",
+          "note_fail": "Review both container names and images.",
+          "note_unknown": "Could not verify container pair."
+        },
+        {
+          "machine": "room4",
+          "script": "python3 -B - <<'PYTEST'\n\nimport sys,re,json,os,subprocess,shlex,base64,hashlib,datetime,yaml\nfrom pathlib import Path\nfrom decimal import Decimal\ndef run(*args):\n r=subprocess.run(args,capture_output=True,text=True,timeout=7)\n if r.returncode: raise RuntimeError()\n return r.stdout\ndef get(kind,ns='',name=''):\n args=['kubectl','--request-timeout=5s','get',kind,'-o','json','--ignore-not-found']\n if ns:args+=['-n',ns]\n if name:args.append(name)\n return json.loads(run(*args) or '{}')\ndef matches(sel,labels):\n if any(labels.get(k)!=v for k,v in sel.get('matchLabels',{}).items()):return False\n for e in sel.get('matchExpressions',[]):\n  k=e['key']; hit=labels.get(k) in e.get('values',[])\n  if not {'In':hit,'NotIn':not hit,'Exists':k in labels,'DoesNotExist':k not in labels}.get(e['operator']):return False\n return True\ntry:\n    d=get('deployment','project-tiger','deploy-important')\n    t=d['spec']['template']\n    s=t['spec']\n    labels=t['metadata']['labels']\n\n    terms=s.get('affinity',{}).get('podAntiAffinity',{}).get('requiredDuringSchedulingIgnoredDuringExecution',[])\n    spread=s.get('topologySpreadConstraints',[])\n    assert any(x['topologyKey']=='kubernetes.io/hostname' and matches(x['labelSelector'],labels) and ('namespaces' not in x or 'project-tiger' in x['namespaces']) for x in terms) or any(x['topologyKey']=='kubernetes.io/hostname' and x['whenUnsatisfiable']=='DoNotSchedule' and x['maxSkew']==1 and x.get('minDomains',1)>=3 and matches(x['labelSelector'],labels) for x in spread)\nexcept (AssertionError,KeyError,IndexError,ValueError,TypeError,AttributeError,yaml.YAMLError,FileNotFoundError):\n    raise SystemExit(1)\nexcept Exception:\n    raise SystemExit(2)\nPYTEST\n",
+          "timeout": 18,
+          "root": false,
+          "label": "Placement constraint",
+          "note_fail": "Use a required hostname constraint that selects these pods.",
+          "note_unknown": "Could not verify placement constraint."
+        },
+        {
+          "machine": "room4",
+          "script": "python3 -B - <<'PYTEST'\n\nimport sys,re,json,os,subprocess,shlex,base64,hashlib,datetime,yaml\nfrom pathlib import Path\nfrom decimal import Decimal\ndef run(*args):\n r=subprocess.run(args,capture_output=True,text=True,timeout=7)\n if r.returncode: raise RuntimeError()\n return r.stdout\ndef get(kind,ns='',name=''):\n args=['kubectl','--request-timeout=5s','get',kind,'-o','json','--ignore-not-found']\n if ns:args+=['-n',ns]\n if name:args.append(name)\n return json.loads(run(*args) or '{}')\ndef ready(x):\n return any(c['type']=='Ready' and c['status']=='True' for c in x.get('status',{}).get('conditions',[]))\n\ntry:\n    d=get('deployment','project-tiger','deploy-important')\n    t=d['spec']['template']\n    s=t['spec']\n    labels=t['metadata']['labels']\n\n    rs={x['metadata']['uid'] for x in get('replicaset','project-tiger')['items'] if any(o['uid']==d['metadata']['uid'] for o in x['metadata'].get('ownerReferences',[]))}\n    pods=[x for x in get('pods','project-tiger')['items'] if not x['metadata'].get('deletionTimestamp') and any(o['uid'] in rs for o in x['metadata'].get('ownerReferences',[]))]\n    assert len(pods)==3 and sorted(x['spec']['nodeName'] for x in pods if ready(x))==['cka2556-node1', 'cka2556-node2'] and sum('nodeName' not in x['spec'] for x in pods)==1\nexcept (AssertionError,KeyError,IndexError,ValueError,TypeError,AttributeError,yaml.YAMLError,FileNotFoundError):\n    raise SystemExit(1)\nexcept Exception:\n    raise SystemExit(2)\nPYTEST\n",
+          "timeout": 18,
+          "root": false,
+          "label": "Worker distribution",
+          "note_fail": "Check the running replicas and the remaining unscheduled replica.",
+          "note_unknown": "Could not verify worker distribution."
+        }
+      ]
+    },
+    "A13": {
+      "setup": [
+        {
+          "machine": "room2",
+          "root": true,
+          "timeout": 110,
+          "script": "set -eu\n\nfor i in {1..95}; do\n if [ -f /run/phase-13 ]; then break; fi\n if ! systemctl is-active --quiet practice-init; then test -f /run/phase-13; fi\n sleep 1\ndone\n"
+        },
+        {
+          "machine": "room2",
+          "root": true,
+          "timeout": 110,
+          "script": "set -eu\n\nfor i in {1..95}; do\n if [ -f /run/phase-13 ]; then break; fi\n if ! systemctl is-active --quiet practice-init; then test -f /run/phase-13; fi\n sleep 1\ndone\n"
+        },
+        {
+          "machine": "room2",
+          "root": true,
+          "timeout": 110,
+          "script": "set -eu\n\nfor i in {1..95}; do\n if [ -f /run/phase-13 ]; then break; fi\n if ! systemctl is-active --quiet practice-init; then test -f /run/phase-13; fi\n sleep 1\ndone\n"
+        },
+        {
+          "machine": "room2",
+          "root": true,
+          "timeout": 110,
+          "script": "set -eu\n\nfor i in {1..95}; do\n if [ -f /run/phase-13 ]; then break; fi\n if ! systemctl is-active --quiet practice-init; then test -f /run/phase-13; fi\n sleep 1\ndone\ntest -f /run/phase-13\n"
+        }
+      ],
+      "checks": [
+        {
+          "machine": "room2",
+          "script": "python3 -B - <<'PYTEST'\n\nimport sys,re,json,os,subprocess,shlex,base64,hashlib,datetime,yaml\nfrom pathlib import Path\nfrom decimal import Decimal\ndef run(*args):\n r=subprocess.run(args,capture_output=True,text=True,timeout=7)\n if r.returncode: raise RuntimeError()\n return r.stdout\ndef get(kind,ns='',name=''):\n args=['kubectl','--request-timeout=5s','get',kind,'-o','json','--ignore-not-found']\n if ns:args+=['-n',ns]\n if name:args.append(name)\n return json.loads(run(*args) or '{}')\ntry:\n    d=get('httproutes.gateway.networking.k8s.io','project-r500','traffic-director')\n    s=d['spec']\n\n    assert any(x['name']=='edge' and x.get('namespace','project-r500')=='project-r500' for x in s['parentRefs'])\n    assert not s.get('hostnames') or 'lab.test' in s['hostnames']\n    assert any(p['parentRef']['name']=='edge' and any(c['type']=='Accepted' and c['status']=='True' for c in p['conditions']) for p in d['status']['parents'])\nexcept (AssertionError,KeyError,IndexError,ValueError,TypeError,AttributeError,yaml.YAMLError,FileNotFoundError):\n    raise SystemExit(1)\nexcept Exception:\n    raise SystemExit(2)\nPYTEST\n",
+          "timeout": 18,
+          "root": false,
+          "label": "Gateway attachment",
+          "note_fail": "Check the route parent, hostname and acceptance status.",
+          "note_unknown": "Could not verify gateway attachment."
+        },
+        {
+          "machine": "room2",
+          "script": "python3 -B - <<'PYTEST'\n\nimport sys,re,json,os,subprocess,shlex,base64,hashlib,datetime,yaml\nfrom pathlib import Path\nfrom decimal import Decimal\ndef run(*args):\n r=subprocess.run(args,capture_output=True,text=True,timeout=7)\n if r.returncode: raise RuntimeError()\n return r.stdout\ndef get(kind,ns='',name=''):\n args=['kubectl','--request-timeout=5s','get',kind,'-o','json','--ignore-not-found']\n if ns:args+=['-n',ns]\n if name:args.append(name)\n return json.loads(run(*args) or '{}')\ntry:\n    d=get('httproutes.gateway.networking.k8s.io','project-r500','traffic-director')\n    s=d['spec']\n\n    def target(path,ua):\n     options=[]\n     for i,r in enumerate(s['rules']):\n      for m in r.get('matches',[{}]):\n       p=m.get('path',{})\n       v=p.get('value','/').rstrip('/')\n       exact=p.get('type')=='Exact'\n       if path!=v and (exact or not path.startswith(v+'/')):continue\n       if m.get('queryParams') or m.get('method','GET')!='GET':continue\n       headers=m.get('headers',[])\n       if not all(h['name'].lower()=='user-agent' and (re.fullmatch(h['value'],ua) if h.get('type')=='RegularExpression' else h['value']==ua) for h in headers):continue\n       if any(f['type'] in ('RequestRedirect','URLRewrite') for f in r.get('filters',[])):continue\n       options.append(((exact,len(v),len(headers),-i),r))\n     if not options:return set()\n     refs=max(options,key=lambda o:o[0])[1].get('backendRefs',[])\n     return {(x.get('kind','Service'),x.get('namespace','project-r500'),x['name'],x.get('port')) for x in refs if x.get('weight',1)}\n    def dest(name):return {('Service','project-r500',name,80)}\n\n    assert all(target('/'+x+tail,'curl')==dest(x) for x in ('desktop','mobile') for tail in ('','/child'))\nexcept (AssertionError,KeyError,IndexError,ValueError,TypeError,AttributeError,yaml.YAMLError,FileNotFoundError):\n    raise SystemExit(1)\nexcept Exception:\n    raise SystemExit(2)\nPYTEST\n",
+          "timeout": 18,
+          "root": false,
+          "label": "Original routes",
+          "note_fail": "Check both original paths and their backend service ports.",
+          "note_unknown": "Could not verify original routes."
+        },
+        {
+          "machine": "room2",
+          "script": "python3 -B - <<'PYTEST'\n\nimport sys,re,json,os,subprocess,shlex,base64,hashlib,datetime,yaml\nfrom pathlib import Path\nfrom decimal import Decimal\ndef run(*args):\n r=subprocess.run(args,capture_output=True,text=True,timeout=7)\n if r.returncode: raise RuntimeError()\n return r.stdout\ndef get(kind,ns='',name=''):\n args=['kubectl','--request-timeout=5s','get',kind,'-o','json','--ignore-not-found']\n if ns:args+=['-n',ns]\n if name:args.append(name)\n return json.loads(run(*args) or '{}')\ntry:\n    d=get('httproutes.gateway.networking.k8s.io','project-r500','traffic-director')\n    s=d['spec']\n\n    def target(path,ua):\n     options=[]\n     for i,r in enumerate(s['rules']):\n      for m in r.get('matches',[{}]):\n       p=m.get('path',{})\n       v=p.get('value','/').rstrip('/')\n       exact=p.get('type')=='Exact'\n       if path!=v and (exact or not path.startswith(v+'/')):continue\n       if m.get('queryParams') or m.get('method','GET')!='GET':continue\n       headers=m.get('headers',[])\n       if not all(h['name'].lower()=='user-agent' and (re.fullmatch(h['value'],ua) if h.get('type')=='RegularExpression' else h['value']==ua) for h in headers):continue\n       if any(f['type'] in ('RequestRedirect','URLRewrite') for f in r.get('filters',[])):continue\n       options.append(((exact,len(v),len(headers),-i),r))\n     if not options:return set()\n     refs=max(options,key=lambda o:o[0])[1].get('backendRefs',[])\n     return {(x.get('kind','Service'),x.get('namespace','project-r500'),x['name'],x.get('port')) for x in refs if x.get('weight',1)}\n    def dest(name):return {('Service','project-r500',name,80)}\n\n    assert target('/auto','mobile')==dest('mobile') and target('/auto','mobile-alt')!=dest('mobile')\nexcept (AssertionError,KeyError,IndexError,ValueError,TypeError,AttributeError,yaml.YAMLError,FileNotFoundError):\n    raise SystemExit(1)\nexcept Exception:\n    raise SystemExit(2)\nPYTEST\n",
+          "timeout": 18,
+          "root": false,
+          "label": "Header routing",
+          "note_fail": "Verify the exact header match for the added path.",
+          "note_unknown": "Could not verify header routing."
+        },
+        {
+          "machine": "room2",
+          "script": "python3 -B - <<'PYTEST'\n\nimport sys,re,json,os,subprocess,shlex,base64,hashlib,datetime,yaml\nfrom pathlib import Path\nfrom decimal import Decimal\ndef run(*args):\n r=subprocess.run(args,capture_output=True,text=True,timeout=7)\n if r.returncode: raise RuntimeError()\n return r.stdout\ndef get(kind,ns='',name=''):\n args=['kubectl','--request-timeout=5s','get',kind,'-o','json','--ignore-not-found']\n if ns:args+=['-n',ns]\n if name:args.append(name)\n return json.loads(run(*args) or '{}')\ntry:\n    d=get('httproutes.gateway.networking.k8s.io','project-r500','traffic-director')\n    s=d['spec']\n\n    def target(path,ua):\n     options=[]\n     for i,r in enumerate(s['rules']):\n      for m in r.get('matches',[{}]):\n       p=m.get('path',{})\n       v=p.get('value','/').rstrip('/')\n       exact=p.get('type')=='Exact'\n       if path!=v and (exact or not path.startswith(v+'/')):continue\n       if m.get('queryParams') or m.get('method','GET')!='GET':continue\n       headers=m.get('headers',[])\n       if not all(h['name'].lower()=='user-agent' and (re.fullmatch(h['value'],ua) if h.get('type')=='RegularExpression' else h['value']==ua) for h in headers):continue\n       if any(f['type'] in ('RequestRedirect','URLRewrite') for f in r.get('filters',[])):continue\n       options.append(((exact,len(v),len(headers),-i),r))\n     if not options:return set()\n     refs=max(options,key=lambda o:o[0])[1].get('backendRefs',[])\n     return {(x.get('kind','Service'),x.get('namespace','project-r500'),x['name'],x.get('port')) for x in refs if x.get('weight',1)}\n    def dest(name):return {('Service','project-r500',name,80)}\n\n    assert all(target('/auto',ua)==dest('desktop') for ua in ('','curl','Mobile','mobile-alt'))\nexcept (AssertionError,KeyError,IndexError,ValueError,TypeError,AttributeError,yaml.YAMLError,FileNotFoundError):\n    raise SystemExit(1)\nexcept Exception:\n    raise SystemExit(2)\nPYTEST\n",
+          "timeout": 18,
+          "root": false,
+          "label": "Fallback routing",
+          "note_fail": "Verify the default backend for other user agents.",
+          "note_unknown": "Could not verify fallback routing."
+        }
+      ]
+    },
+    "A14": {
+      "setup": [
+        {
+          "machine": "room1",
+          "root": true,
+          "timeout": 90,
+          "script": "set -euo pipefail\nexport KUBECONFIG=/etc/kubernetes/admin.conf DEBIAN_FRONTEND=noninteractive\ninstall -d -o labworker -g labworker /course/14\ntest -r /etc/kubernetes/pki/apiserver.crt\n"
+        }
+      ],
+      "checks": [
+        {
+          "machine": "room1",
+          "script": "python3 -B - <<'PYTEST'\n\nimport sys,re,json,os,subprocess,shlex,base64,hashlib,datetime,yaml\nfrom pathlib import Path\nfrom decimal import Decimal\ndef run(*args):\n r=subprocess.run(args,capture_output=True,text=True,timeout=7)\n if r.returncode: raise RuntimeError()\n return r.stdout\ndef read(f):\n path=Path(f)\n assert path.is_file() and path.stat().st_size<5000000\n return path.read_text().strip()\ntry:\n\n\n    import ssl\n    ts=ssl.cert_time_to_seconds(run('openssl','x509','-in','/etc/kubernetes/pki/apiserver.crt','-noout','-enddate').split('=',1)[1].strip())\n    dt=datetime.datetime.fromtimestamp(ts,datetime.timezone.utc)\n    v=' '.join(read('/course/14/expiration').lower().split())\n    assert any(' '.join(dt.strftime(fmt).lower().split()) in v for fmt in ('%b %e %H:%M:%S %Y','%b %d %H:%M:%S %Y','%b %d, %Y %H:%M','%b %e, %Y %H:%M','%Y-%m-%d %H:%M','%Y-%m-%dt%H:%M','%Y-%m-%d','%d %b %Y'))\nexcept (AssertionError,KeyError,IndexError,ValueError,TypeError,AttributeError,yaml.YAMLError,FileNotFoundError):\n    raise SystemExit(1)\nexcept Exception:\n    raise SystemExit(2)\nPYTEST\n",
+          "timeout": 18,
+          "root": true,
+          "label": "Certificate expiration",
+          "note_fail": "Verify the recorded expiration against the current serving certificate.",
+          "note_unknown": "Could not verify certificate expiration."
+        },
+        {
+          "machine": "room1",
+          "script": "python3 -B - <<'PYTEST'\n\nimport sys,re,json,os,subprocess,shlex,base64,hashlib,datetime,yaml\nfrom pathlib import Path\nfrom decimal import Decimal\ndef read(f):\n path=Path(f)\n assert path.is_file() and path.stat().st_size<5000000\n return path.read_text().strip()\ntry:\n\n\n    lines=[shlex.split(s,comments=True) for s in read('/course/14/kubeadm-renew-certs.sh').splitlines()]\n    assert any(x and os.path.basename(x[0])=='kubeadm' and x[1:]==['certs','renew','apiserver'] for line in lines for x in [line[1:] if line[:1]==['sudo'] else line])\nexcept (AssertionError,KeyError,IndexError,ValueError,TypeError,AttributeError,yaml.YAMLError,FileNotFoundError):\n    raise SystemExit(1)\nexcept Exception:\n    raise SystemExit(2)\nPYTEST\n",
+          "timeout": 18,
+          "root": false,
+          "label": "Renewal command",
+          "note_fail": "Verify the command syntax and certificate target.",
+          "note_unknown": "Could not verify renewal command."
+        }
+      ]
+    },
+    "A15": {
+      "setup": [
+        {
+          "machine": "room2",
+          "root": true,
+          "timeout": 110,
+          "script": "set -eu\n\nfor i in {1..95}; do\n if [ -f /run/phase-15 ]; then break; fi\n if ! systemctl is-active --quiet practice-init; then test -f /run/phase-15; fi\n sleep 1\ndone\n"
+        },
+        {
+          "machine": "room2",
+          "root": true,
+          "timeout": 110,
+          "script": "set -eu\n\nfor i in {1..95}; do\n if [ -f /run/phase-15 ]; then break; fi\n if ! systemctl is-active --quiet practice-init; then test -f /run/phase-15; fi\n sleep 1\ndone\n"
+        },
+        {
+          "machine": "room2",
+          "root": true,
+          "timeout": 110,
+          "script": "set -eu\n\nfor i in {1..95}; do\n if [ -f /run/phase-15 ]; then break; fi\n if ! systemctl is-active --quiet practice-init; then test -f /run/phase-15; fi\n sleep 1\ndone\n"
+        },
+        {
+          "machine": "room2",
+          "root": true,
+          "timeout": 110,
+          "script": "set -eu\n\nfor i in {1..95}; do\n if [ -f /run/phase-15 ]; then break; fi\n if ! systemctl is-active --quiet practice-init; then test -f /run/phase-15; fi\n sleep 1\ndone\ntest -f /run/phase-15\n"
+        }
+      ],
+      "checks": [
+        {
+          "machine": "room2",
+          "script": "python3 -B - <<'PYTEST'\n\nimport sys,re,json,os,subprocess,shlex,base64,hashlib,datetime,yaml\nfrom pathlib import Path\nfrom decimal import Decimal\ndef run(*args):\n r=subprocess.run(args,capture_output=True,text=True,timeout=7)\n if r.returncode: raise RuntimeError()\n return r.stdout\ndef get(kind,ns='',name=''):\n args=['kubectl','--request-timeout=5s','get',kind,'-o','json','--ignore-not-found']\n if ns:args+=['-n',ns]\n if name:args.append(name)\n return json.loads(run(*args) or '{}')\ndef matches(sel,labels):\n if any(labels.get(k)!=v for k,v in sel.get('matchLabels',{}).items()):return False\n for e in sel.get('matchExpressions',[]):\n  k=e['key']; hit=labels.get(k) in e.get('values',[])\n  if not {'In':hit,'NotIn':not hit,'Exists':k in labels,'DoesNotExist':k not in labels}.get(e['operator']):return False\n return True\ntry:\n    a,b,c,other=['backend', 'db1', 'db2', 'vault']\n    pols=get('networkpolicies','project-snake')['items']\n    main=next((x['spec'] for x in pols if x['metadata']['name']=='np-backend'),None)\n    assert main\n    def selected(s,app):\n     return 'Egress' in s['policyTypes'] and matches(s['podSelector'],{'app':app})\n\n    assert selected(main,a) and not any(selected(main,x) for x in (b,c,other,'other'))\n    assert 'Ingress' not in main['policyTypes']\nexcept (AssertionError,KeyError,IndexError,ValueError,TypeError,AttributeError,yaml.YAMLError,FileNotFoundError):\n    raise SystemExit(1)\nexcept Exception:\n    raise SystemExit(2)\nPYTEST\n",
+          "timeout": 18,
+          "root": false,
+          "label": "Source isolation",
+          "note_fail": "Check the policy direction and which pods it selects.",
+          "note_unknown": "Could not verify source isolation."
+        },
+        {
+          "machine": "room2",
+          "script": "python3 -B - <<'PYTEST'\n\nimport sys,re,json,os,subprocess,shlex,base64,hashlib,datetime,yaml\nfrom pathlib import Path\nfrom decimal import Decimal\ndef run(*args):\n r=subprocess.run(args,capture_output=True,text=True,timeout=7)\n if r.returncode: raise RuntimeError()\n return r.stdout\ndef get(kind,ns='',name=''):\n args=['kubectl','--request-timeout=5s','get',kind,'-o','json','--ignore-not-found']\n if ns:args+=['-n',ns]\n if name:args.append(name)\n return json.loads(run(*args) or '{}')\ndef matches(sel,labels):\n if any(labels.get(k)!=v for k,v in sel.get('matchLabels',{}).items()):return False\n for e in sel.get('matchExpressions',[]):\n  k=e['key']; hit=labels.get(k) in e.get('values',[])\n  if not {'In':hit,'NotIn':not hit,'Exists':k in labels,'DoesNotExist':k not in labels}.get(e['operator']):return False\n return True\ntry:\n    a,b,c,other=['backend', 'db1', 'db2', 'vault']\n    pols=get('networkpolicies','project-snake')['items']\n    main=next((x['spec'] for x in pols if x['metadata']['name']=='np-backend'),None)\n    assert main\n    def selected(s,app):\n     return 'Egress' in s['policyTypes'] and matches(s['podSelector'],{'app':app})\n\n    rules=[r for p in pols if selected(p['spec'],a) for r in p['spec'].get('egress',[])]\n    def peer(p,app):\n     return 'podSelector' in p and matches(p['podSelector'],{'app':app}) and ('namespaceSelector' not in p or matches(p['namespaceSelector'],{'kubernetes.io/metadata.name':'project-snake'}))\n    def allows(app,port):\n     return any((not r.get('to') or any(peer(p,app) for p in r['to'])) and (not r.get('ports') or any(x.get('protocol','TCP')=='TCP' and (not x.get('port') or x['port']<=port<=x.get('endPort',x['port'])) for x in r['ports'])) for r in rules)\n\n    assert allows(b,1111) and not allows(b,2222)\nexcept (AssertionError,KeyError,IndexError,ValueError,TypeError,AttributeError,yaml.YAMLError,FileNotFoundError):\n    raise SystemExit(1)\nexcept Exception:\n    raise SystemExit(2)\nPYTEST\n",
+          "timeout": 18,
+          "root": false,
+          "label": "First destination",
+          "note_fail": "Check the destination selector and its TCP port.",
+          "note_unknown": "Could not verify first destination."
+        },
+        {
+          "machine": "room2",
+          "script": "python3 -B - <<'PYTEST'\n\nimport sys,re,json,os,subprocess,shlex,base64,hashlib,datetime,yaml\nfrom pathlib import Path\nfrom decimal import Decimal\ndef run(*args):\n r=subprocess.run(args,capture_output=True,text=True,timeout=7)\n if r.returncode: raise RuntimeError()\n return r.stdout\ndef get(kind,ns='',name=''):\n args=['kubectl','--request-timeout=5s','get',kind,'-o','json','--ignore-not-found']\n if ns:args+=['-n',ns]\n if name:args.append(name)\n return json.loads(run(*args) or '{}')\ndef matches(sel,labels):\n if any(labels.get(k)!=v for k,v in sel.get('matchLabels',{}).items()):return False\n for e in sel.get('matchExpressions',[]):\n  k=e['key']; hit=labels.get(k) in e.get('values',[])\n  if not {'In':hit,'NotIn':not hit,'Exists':k in labels,'DoesNotExist':k not in labels}.get(e['operator']):return False\n return True\ntry:\n    a,b,c,other=['backend', 'db1', 'db2', 'vault']\n    pols=get('networkpolicies','project-snake')['items']\n    main=next((x['spec'] for x in pols if x['metadata']['name']=='np-backend'),None)\n    assert main\n    def selected(s,app):\n     return 'Egress' in s['policyTypes'] and matches(s['podSelector'],{'app':app})\n\n    rules=[r for p in pols if selected(p['spec'],a) for r in p['spec'].get('egress',[])]\n    def peer(p,app):\n     return 'podSelector' in p and matches(p['podSelector'],{'app':app}) and ('namespaceSelector' not in p or matches(p['namespaceSelector'],{'kubernetes.io/metadata.name':'project-snake'}))\n    def allows(app,port):\n     return any((not r.get('to') or any(peer(p,app) for p in r['to'])) and (not r.get('ports') or any(x.get('protocol','TCP')=='TCP' and (not x.get('port') or x['port']<=port<=x.get('endPort',x['port'])) for x in r['ports'])) for r in rules)\n\n    assert allows(c,2222) and not allows(c,1111)\nexcept (AssertionError,KeyError,IndexError,ValueError,TypeError,AttributeError,yaml.YAMLError,FileNotFoundError):\n    raise SystemExit(1)\nexcept Exception:\n    raise SystemExit(2)\nPYTEST\n",
+          "timeout": 18,
+          "root": false,
+          "label": "Second destination",
+          "note_fail": "Check the destination selector and its TCP port.",
+          "note_unknown": "Could not verify second destination."
+        },
+        {
+          "machine": "room2",
+          "script": "python3 -B - <<'PYTEST'\n\nimport sys,re,json,os,subprocess,shlex,base64,hashlib,datetime,yaml\nfrom pathlib import Path\nfrom decimal import Decimal\ndef run(*args):\n r=subprocess.run(args,capture_output=True,text=True,timeout=7)\n if r.returncode: raise RuntimeError()\n return r.stdout\ndef get(kind,ns='',name=''):\n args=['kubectl','--request-timeout=5s','get',kind,'-o','json','--ignore-not-found']\n if ns:args+=['-n',ns]\n if name:args.append(name)\n return json.loads(run(*args) or '{}')\ndef matches(sel,labels):\n if any(labels.get(k)!=v for k,v in sel.get('matchLabels',{}).items()):return False\n for e in sel.get('matchExpressions',[]):\n  k=e['key']; hit=labels.get(k) in e.get('values',[])\n  if not {'In':hit,'NotIn':not hit,'Exists':k in labels,'DoesNotExist':k not in labels}.get(e['operator']):return False\n return True\ntry:\n    a,b,c,other=['backend', 'db1', 'db2', 'vault']\n    pols=get('networkpolicies','project-snake')['items']\n    main=next((x['spec'] for x in pols if x['metadata']['name']=='np-backend'),None)\n    assert main\n    def selected(s,app):\n     return 'Egress' in s['policyTypes'] and matches(s['podSelector'],{'app':app})\n\n    rules=[r for p in pols if selected(p['spec'],a) for r in p['spec'].get('egress',[])]\n    def peer(p,app):\n     return 'podSelector' in p and matches(p['podSelector'],{'app':app}) and ('namespaceSelector' not in p or matches(p['namespaceSelector'],{'kubernetes.io/metadata.name':'project-snake'}))\n    def allows(app,port):\n     return any((not r.get('to') or any(peer(p,app) for p in r['to'])) and (not r.get('ports') or any(x.get('protocol','TCP')=='TCP' and (not x.get('port') or x['port']<=port<=x.get('endPort',x['port'])) for x in r['ports'])) for r in rules)\n\n    assert selected(main,a) and rules and not allows(other,3333)\n    for r in rules:\n     assert r.get('ports') and r.get('to')\n     for x in r['ports']:\n      assert x.get('protocol','TCP')=='TCP' and x['port'] in (1111,2222) and x.get('endPort',x['port'])==x['port']\n      app=b if x['port']==1111 else c\n      for peerdef in r['to']:\n       assert peer(peerdef,app)\n       if 'namespaceSelector' in peerdef:\n        assert peerdef['namespaceSelector'].get('matchLabels',{}).get('kubernetes.io/metadata.name')=='project-snake'\n       sel=peerdef['podSelector']\n       assert sel.get('matchLabels',{}).get('app')==app or any(t['key']=='app' and t['operator']=='In' and t['values']==[app] for t in sel.get('matchExpressions',[]))\nexcept (AssertionError,KeyError,IndexError,ValueError,TypeError,AttributeError,yaml.YAMLError,FileNotFoundError):\n    raise SystemExit(1)\nexcept Exception:\n    raise SystemExit(2)\nPYTEST\n",
+          "timeout": 18,
+          "root": false,
+          "label": "Egress restrictions",
+          "note_fail": "Check for additional allowed destinations or ports.",
+          "note_unknown": "Could not verify egress restrictions."
+        }
+      ]
+    },
+    "A16": {
+      "setup": [
+        {
+          "machine": "room5",
+          "root": true,
+          "timeout": 90,
+          "script": "set -euo pipefail\nexport KUBECONFIG=/etc/kubernetes/admin.conf DEBIAN_FRONTEND=noninteractive\ninstall -d -o labworker -g labworker /course/16\nkubectl -n kube-system get configmap coredns -o json | python3 -c 'import json,sys,hashlib;print(hashlib.sha256(json.dumps(json.load(sys.stdin)[\"data\"],sort_keys=True).encode()).hexdigest())' > /run/dns-baseline\n"
+        }
+      ],
+      "checks": [
+        {
+          "machine": "room5",
+          "script": "python3 -B - <<'PYTEST'\n\nimport sys,re,json,os,subprocess,shlex,base64,hashlib,datetime,yaml\nfrom pathlib import Path\nfrom decimal import Decimal\ndef read(f):\n path=Path(f)\n assert path.is_file() and path.stat().st_size<5000000\n return path.read_text().strip()\ntry:\n\n\n    d=yaml.safe_load(read('/course/16/coredns_backup.yaml'))\n    assert d['kind']=='ConfigMap' and d['metadata']['namespace']=='kube-system' and d['metadata']['name']=='coredns'\n    assert hashlib.sha256(json.dumps(d['data'],sort_keys=True).encode()).hexdigest()==read('/run/dns-baseline')\nexcept (AssertionError,KeyError,IndexError,ValueError,TypeError,AttributeError,yaml.YAMLError,FileNotFoundError):\n    raise SystemExit(1)\nexcept Exception:\n    raise SystemExit(2)\nPYTEST\n",
+          "timeout": 18,
+          "root": true,
+          "label": "Restorable DNS backup",
+          "note_fail": "Verify the saved object includes the original DNS data.",
+          "note_unknown": "Could not verify restorable DNS backup."
+        },
+        {
+          "machine": "room5",
+          "script": "python3 -B - <<'PYTEST'\n\nimport sys,re,json,os,subprocess,shlex,base64,hashlib,datetime,yaml\nfrom pathlib import Path\nfrom decimal import Decimal\ndef run(*args):\n r=subprocess.run(args,capture_output=True,text=True,timeout=7)\n if r.returncode: raise RuntimeError()\n return r.stdout\ndef get(kind,ns='',name=''):\n args=['kubectl','--request-timeout=5s','get',kind,'-o','json','--ignore-not-found']\n if ns:args+=['-n',ns]\n if name:args.append(name)\n return json.loads(run(*args) or '{}')\ntry:\n\n\n    cfg=get('configmap','kube-system','coredns')['data']['Corefile']\n    rows=[l.split('#')[0].strip().split() for l in cfg.splitlines()]\n    def zone(z):return any(t and t[0]=='kubernetes' and z in [a.rstrip('.') for a in t[1:]] for t in rows)\n    assert zone('cluster.local')\n    def rewrite(t):\n     if not t or t[0]!='rewrite':return False\n     w=[a.rstrip('.') for a in t[1:] if a not in ('stop','continue','answer','auto')]\n     return w[:4]==['name','suffix','custom-domain','cluster.local'] or w[:4]==['name','suffix','.custom-domain','.cluster.local'] or w[:4]==['name','suffix','svc.custom-domain','svc.cluster.local']\n    assert zone('custom-domain') or any(rewrite(t) for t in rows)\nexcept (AssertionError,KeyError,IndexError,ValueError,TypeError,AttributeError,yaml.YAMLError,FileNotFoundError):\n    raise SystemExit(1)\nexcept Exception:\n    raise SystemExit(2)\nPYTEST\n",
+          "timeout": 18,
+          "root": false,
+          "label": "Service DNS zones",
+          "note_fail": "Confirm that the original and additional service suffixes are both handled.",
+          "note_unknown": "Could not verify service DNS zones."
+        }
+      ]
+    },
+    "A17": {
+      "setup": [
+        {
+          "machine": "room4",
+          "root": true,
+          "timeout": 90,
+          "script": "set -euo pipefail\nexport KUBECONFIG=/etc/kubernetes/admin.conf DEBIAN_FRONTEND=noninteractive\ninstall -d -o labworker -g labworker /course/17\nkubectl apply -f - <<'OBJECTS'\n{\"apiVersion\":\"v1\",\"kind\":\"Namespace\",\"metadata\":{\"name\":\"project-tiger\"}}\nOBJECTS\ntest -S /srv/nodes/cka2556-node1/cri/containerd.sock\ntest -S /srv/nodes/cka2556-node2/cri/containerd.sock\n"
+        }
+      ],
+      "checks": [
+        {
+          "machine": "room4",
+          "script": "python3 -B - <<'PYTEST'\n\nimport sys,re,json,os,subprocess,shlex,base64,hashlib,datetime,yaml\nfrom pathlib import Path\nfrom decimal import Decimal\ndef run(*args):\n r=subprocess.run(args,capture_output=True,text=True,timeout=7)\n if r.returncode: raise RuntimeError()\n return r.stdout\ndef get(kind,ns='',name=''):\n args=['kubectl','--request-timeout=5s','get',kind,'-o','json','--ignore-not-found']\n if ns:args+=['-n',ns]\n if name:args.append(name)\n return json.loads(run(*args) or '{}')\ndef eqimage(x,image):\n return re.sub(r'^(?:(?:docker.io|index.docker.io)/)?(?:library/)?','',x)==image\ndef ready(x):\n return any(c['type']=='Ready' and c['status']=='True' for c in x.get('status',{}).get('conditions',[]))\n\ntry:\n    d=get('pod','project-tiger','tigers-reunite')\n\n    assert ready(d) and {'pod': 'container', 'container': 'pod'}.items()<=d['metadata']['labels'].items() and any(eqimage(c['image'],'httpd:2-alpine') for c in d['spec']['containers'])\nexcept (AssertionError,KeyError,IndexError,ValueError,TypeError,AttributeError,yaml.YAMLError,FileNotFoundError):\n    raise SystemExit(1)\nexcept Exception:\n    raise SystemExit(2)\nPYTEST\n",
+          "timeout": 18,
+          "root": false,
+          "label": "Pod configuration",
+          "note_fail": "Verify the pod labels, image and running state.",
+          "note_unknown": "Could not verify pod configuration."
+        },
+        {
+          "machine": "room4",
+          "script": "python3 -B - <<'PYTEST'\n\nimport sys,re,json,os,subprocess,shlex,base64,hashlib,datetime,yaml\nfrom pathlib import Path\nfrom decimal import Decimal\ndef run(*args):\n r=subprocess.run(args,capture_output=True,text=True,timeout=7)\n if r.returncode: raise RuntimeError()\n return r.stdout\ndef get(kind,ns='',name=''):\n args=['kubectl','--request-timeout=5s','get',kind,'-o','json','--ignore-not-found']\n if ns:args+=['-n',ns]\n if name:args.append(name)\n return json.loads(run(*args) or '{}')\ndef read(f):\n path=Path(f)\n assert path.is_file() and path.stat().st_size<5000000\n return path.read_text().strip()\ndef eqimage(x,image):\n return re.sub(r'^(?:(?:docker.io|index.docker.io)/)?(?:library/)?','',x)==image\ntry:\n    d=get('pod','project-tiger','tigers-reunite')\n\n    s=next((x for x in d['status']['containerStatuses'] if eqimage(x['image'],'httpd:2-alpine')),None)\n    assert s\n    cid=s['containerID'].split('://')[-1]\n    assert re.fullmatch('[0-9a-f]{64}',cid)\n\n    assert any(len(t)>=12 and cid.startswith(t) for t in re.findall('[a-f0-9]{12,64}',read('/course/17/pod-container.txt')))\nexcept (AssertionError,KeyError,IndexError,ValueError,TypeError,AttributeError,yaml.YAMLError,FileNotFoundError):\n    raise SystemExit(1)\nexcept Exception:\n    raise SystemExit(2)\nPYTEST\n",
+          "timeout": 18,
+          "root": false,
+          "label": "Runtime identifier",
+          "note_fail": "Compare the recorded ID with the current application container.",
+          "note_unknown": "Could not verify runtime identifier."
+        },
+        {
+          "machine": "room4",
+          "script": "export KUBECONFIG=/etc/kubernetes/admin.conf\npython3 -B - <<'PYTEST'\n\nimport sys,re,json,os,subprocess,shlex,base64,hashlib,datetime,yaml\nfrom pathlib import Path\nfrom decimal import Decimal\ndef run(*args):\n r=subprocess.run(args,capture_output=True,text=True,timeout=7)\n if r.returncode: raise RuntimeError()\n return r.stdout\ndef get(kind,ns='',name=''):\n args=['kubectl','--request-timeout=5s','get',kind,'-o','json','--ignore-not-found']\n if ns:args+=['-n',ns]\n if name:args.append(name)\n return json.loads(run(*args) or '{}')\ndef read(f):\n path=Path(f)\n assert path.is_file() and path.stat().st_size<5000000\n return path.read_text().strip()\ndef eqimage(x,image):\n return re.sub(r'^(?:(?:docker.io|index.docker.io)/)?(?:library/)?','',x)==image\ntry:\n    d=get('pod','project-tiger','tigers-reunite')\n\n    s=next((x for x in d['status']['containerStatuses'] if eqimage(x['image'],'httpd:2-alpine')),None)\n    assert s\n    cid=s['containerID'].split('://')[-1]\n    assert re.fullmatch('[0-9a-f]{64}',cid)\n\n    node=d['spec']['nodeName']\n    assert node in ['cka2556-node1', 'cka2556-node2']\n    root=Path('/srv/nodes')/node\n\n    info=json.loads(run('crictl','--runtime-endpoint','unix://'+str(root/'cri/containerd.sock'),'inspect',cid))\n    assert info['info']['runtimeType'] in read('/course/17/pod-container.txt')\nexcept (AssertionError,KeyError,IndexError,ValueError,TypeError,AttributeError,yaml.YAMLError,FileNotFoundError):\n    raise SystemExit(1)\nexcept Exception:\n    raise SystemExit(2)\nPYTEST\n",
+          "timeout": 18,
+          "root": true,
+          "label": "Runtime type",
+          "note_fail": "Check the recorded runtime field for this container.",
+          "note_unknown": "Could not verify runtime type."
+        },
+        {
+          "machine": "room4",
+          "script": "export KUBECONFIG=/etc/kubernetes/admin.conf\npython3 -B - <<'PYTEST'\n\nimport sys,re,json,os,subprocess,shlex,base64,hashlib,datetime,yaml\nfrom pathlib import Path\nfrom decimal import Decimal\ndef run(*args):\n r=subprocess.run(args,capture_output=True,text=True,timeout=7)\n if r.returncode: raise RuntimeError()\n return r.stdout\ndef get(kind,ns='',name=''):\n args=['kubectl','--request-timeout=5s','get',kind,'-o','json','--ignore-not-found']\n if ns:args+=['-n',ns]\n if name:args.append(name)\n return json.loads(run(*args) or '{}')\ndef read(f):\n path=Path(f)\n assert path.is_file() and path.stat().st_size<5000000\n return path.read_text().strip()\ndef eqimage(x,image):\n return re.sub(r'^(?:(?:docker.io|index.docker.io)/)?(?:library/)?','',x)==image\ntry:\n    d=get('pod','project-tiger','tigers-reunite')\n\n    s=next((x for x in d['status']['containerStatuses'] if eqimage(x['image'],'httpd:2-alpine')),None)\n    assert s\n    cid=s['containerID'].split('://')[-1]\n    assert re.fullmatch('[0-9a-f]{64}',cid)\n\n    node=d['spec']['nodeName']\n    assert node in ['cka2556-node1', 'cka2556-node2']\n    root=Path('/srv/nodes')/node\n\n    path=root/'logs'/('project-tiger_tigers-reunite_'+d['metadata']['uid'])/s['name']/(str(s['restartCount'])+'.log')\n    actual=read('/course/17/pod-container.log')\n    lines=[l.split(' ',3)[3].strip() for l in read(path).splitlines() if len(l.split(' ',3))==4]\n    assert lines and all(line in actual for line in lines[:min(len(lines),3)])\nexcept (AssertionError,KeyError,IndexError,ValueError,TypeError,AttributeError,yaml.YAMLError,FileNotFoundError):\n    raise SystemExit(1)\nexcept Exception:\n    raise SystemExit(2)\nPYTEST\n",
+          "timeout": 18,
+          "root": true,
+          "label": "Container logs",
+          "note_fail": "Check the log file against the running container on its node.",
+          "note_unknown": "Could not verify container logs."
+        }
+      ]
+    }
+  }
+}

@@ -2,7 +2,7 @@
 
 A self-hosted practice simulator for preparing for the Certified Kubernetes Administrator exam. It uses a real Linux desktop with SSH, question navigation, a server-controlled timer, and post-submission scoring. Interactive review preserves the timed result while you practise corrections.
 
-Bring your own prompts, setup and outcome checks. The checkout includes a fictional two-item smoke test for checking the software. Exam packs, solutions, cloud state, credentials and learner reports belong in your private workspace. This is an independent practice tool.
+The [bundled mock](packs/mock-01/README.md) has 17 rephrased practice questions, a 120-minute timer and five SSH destinations backed by five nested Linux VMs on one Azure host. The generated lab plan prepares the guests and scores the attempt after submission. Use your own Azure subscription and access details. The checkout also includes a fictional two-item smoke test. This is an independent practice tool.
 
 ## Try it locally
 
@@ -30,7 +30,7 @@ For automated checks, install Chromium with `.venv/bin/playwright install chromi
 
 ## Deploy your own mock on Azure
 
-See the [operator guide](DEPLOY.md) for private authoring, Terraform planning, restricted access, startup, report export and cleanup. You supply your own Azure subscription, resource group, network restrictions and keys. The operator is responsible for Azure charges.
+Follow the [deployment guide](DEPLOY.md) to run the bundled mock or a pack you author. You supply your own Azure subscription, resource group, network restrictions and keys. The operator is responsible for Azure charges.
 
 ## Upstream and terms
 

@@ -1,4 +1,4 @@
-.private/
+.private
 *.pdf
 *.webp
 *.zip
@@ -10,7 +10,7 @@
 *.pem
 *.key
 *.log
-.venv/
+.venv
 __pycache__/
 .pytest_cache/
 .ruff_cache/

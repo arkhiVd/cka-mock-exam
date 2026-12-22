@@ -1,8 +1,22 @@
 # Deployment guide
 
-Run the local smoke test first. Keep each learner run separate and validate your own checks before using a score to guide preparation.
+Run the local smoke test first. Keep each learner run separate. Use the bundled mock for a complete practice attempt, or validate the checks in a pack you author.
 
-## Supply two private files
+## Run the bundled mock
+
+The [bundled mock](packs/mock-01/README.md) is an exam pack for the real Azure deployment, separate from the local smoke test. Provision one x86 Azure host with nested virtualization and scratch storage. Five nested guests need about 20 GiB of guest memory in total, so leave room for the host and desktop. A four-vCPU, 32-GiB host with adequate scratch space was used for the rehearsal. Use an available supported SKU and verify your own quota and costs.
+
+Follow the Terraform and lease steps below. Keep the public candidate and environment files on the operator machine, and give the learner only the restricted tunnel and browser. For a blind attempt, avoid opening either pack file before Start.
+
+```sh
+.venv/bin/python web/build.py
+.venv/bin/python lab/azure.py --run-id "$run_id" \
+  --pack packs/mock-01/candidate.json --lab packs/mock-01/environment.json
+```
+
+The engine starts the 120-minute clock when the learner clicks Start.
+
+## Author your own pack
 
 Store both files under the ignored `.private` directory.
 
@@ -24,7 +38,7 @@ Each setup and check has `machine` and `script` fields, an optional `root` boole
 1. Use your own authorized Azure resource group and scoped CLI login. Confirm regional quota, SKU support for nested virtualization and temporary storage, provider registration and costs. Install Terraform and read the [input reference](infra/README.md). Choose a fresh run ID and an expiry that leaves time for setup, the default 120-minute attempt, grading and six-hour review.
 2. In `.private/infra/<run_id>/`, keep mode-0600 inputs and separate operator and candidate key pairs. Name their private files `operator` and `candidate`. In the input JSON supply the corresponding public keys and the approved individual IPv4 source addresses for SSH. The candidate key permits a local forward to the simulator. Keep the operator key for management.
 3. Initialize the locked Terraform provider and save a plan with `bash infra/plan.sh "$run_id"`. Read it privately. Follow the [lease runbook](ops/lease.md) to create the approval record, arm cleanup and validate the exact reviewed plan before applying it. Use the same absolute state path throughout. Attest the new resources after apply.
-4. Build the browser bundle with `.venv/bin/python web/build.py`. Run the operator deployment using the same run ID and private pack paths.
+4. Build the browser bundle with `.venv/bin/python web/build.py`. Use the bundled invocation above for Mock 01. For your own pack, run the deployment with your private pack paths and the same run ID.
 
 ```sh
 .venv/bin/python lab/azure.py --run-id "$run_id" --pack .private/pack.json --lab .private/lab.json
