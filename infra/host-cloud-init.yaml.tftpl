@@ -1,0 +1,24 @@
+#cloud-config
+package_update: true
+packages:
+  - qemu-system-x86
+  - qemu-utils
+  - cloud-image-utils
+  - docker.io
+  - python3-venv
+  - curl
+  - ca-certificates
+%{ if candidate_ssh_public_key != "" ~}
+write_files:
+  - path: /etc/practice/candidate_authorized_keys
+    permissions: '0600'
+    content: |
+      command="/bin/false",restrict,port-forwarding,permitopen="127.0.0.1:8765",permitlisten="localhost:1" ${candidate_ssh_public_key}
+%{ endif ~}
+runcmd:
+  - usermod -aG kvm,docker labadmin
+%{ if candidate_ssh_public_key != "" ~}
+  - id candidate >/dev/null 2>&1 || useradd -m -s /bin/bash candidate
+  - install -d -m700 -o candidate -g candidate /home/candidate/.ssh
+  - install -m600 -o candidate -g candidate /etc/practice/candidate_authorized_keys /home/candidate/.ssh/authorized_keys
+%{ endif ~}

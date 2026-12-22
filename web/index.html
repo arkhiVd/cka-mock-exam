@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<!-- CK-X Simulator, adapted from app/public/exam.html. Copyright (c) 2026 Sailor.sh. See LICENSE.txt -->
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <meta name="referrer" content="no-referrer">
+    <title>CK-X Simulator | Private practice</title>
+    <link rel="stylesheet" href="/app.css">
+    <script src="/app.js" defer></script>
+</head>
+<body>
+    <header class="header">
+        <div class="header-title-section">
+            <div class="header-title">CK-X Simulator</div>
+            <a href="/LICENSE.txt" target="_blank" rel="noopener">License</a>
+        </div>
+        <div class="header-controls" hidden id="controls">
+            <span id="clockLabel">Time left</span>
+            <div class="timer" id="examTimer" role="timer" aria-labelledby="clockLabel"></div>
+            <button id="reconnectVncBtn" title="Reconnect to the desktop">Reconnect</button>
+            <button id="fullscreenVncBtn" title="Toggle full screen">Full screen</button>
+            <button id="endExamBtnDropdown">Submit</button>
+        </div>
+    </header>
+    <div id="connectionStatus" role="alert" hidden>Connection lost. Retrying. The clock keeps running.</div>
+    <section id="lobby" aria-live="polite">
+        <article>
+            <div class="eyebrow">Private practice</div>
+            <h1 id="lobbyTitle">Connecting…</h1>
+            <p id="lobbyText"></p>
+            <button class="primary" id="startExamBtn" hidden>Start exam</button>
+        </article>
+    </section>
+
+    <main class="main-container" id="mainContainer" hidden>
+        <section class="question-panel" id="questionPanel" aria-label="Exam">
+            <nav class="question-nav" aria-label="Questions">
+                <button class="nav-arrow" id="prevBtn" aria-label="Previous question">&lt;</button>
+                <select class="question-select" id="questionDropdown" aria-label="Question"></select>
+                <button class="nav-arrow" id="nextBtn" aria-label="Next question">&gt;</button>
+                <button id="flagQuestionBtn" aria-pressed="false">Flag</button>
+            </nav>
+            <div id="reviewTabs" hidden>
+                <button id="questionTab" aria-controls="questionContent">Question</button>
+                <button id="reviewTab" aria-controls="reviewPane">Review</button>
+            </div>
+            <article class="question-content" id="questionContent"></article>
+            <section class="question-content" id="reviewPane" hidden>
+                <div id="reviewContent"></div>
+                <button id="recheckBtn" class="primary">Check again</button>
+                <p class="help">Checking again updates the live score. Your timed result stays the same.</p>
+            </section>
+        </section>
+
+        <div class="panel-divider" id="panelDivider" title="Drag to resize. Double-click to reset."
+             role="separator" aria-label="Question panel width" aria-orientation="vertical" tabindex="0"></div>
+        <section class="vnc-panel" id="vncPanel" aria-label="Desktop">
+            <div class="terminal-container">
+                <iframe id="vnc-frame" class="terminal-iframe" title="Remote desktop"></iframe>
+                <p id="desktopMessage">Waiting for the desktop…</p>
+            </div>
+        </section>
+    </main>
+    <dialog id="confirmModal" aria-labelledby="confirmTitle">
+        <form method="dialog">
+            <h2 id="confirmTitle">Submit this attempt?</h2>
+            <p>The desktop will lock while we score your work. You can return to it during review.</p>
+            <div class="actions">
+                <button autofocus>Keep working</button>
+                <button type="button" id="confirmEndBtn" class="primary">Submit now</button>
+            </div>
+        </form>
+    </dialog>
+    <div id="toastContainer" role="status"></div>
+</body>
+</html>
